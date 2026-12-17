@@ -1,0 +1,83 @@
+# DSH Workspace Folders
+
+让 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 像 Codex 的 local project 一样，**一个工作区附加多个文件夹**。
+
+[![tests](https://github.com/yuchengpersonal/dsh-workspace-folders/actions/workflows/test.yml/badge.svg)](https://github.com/yuchengpersonal/dsh-workspace-folders/actions/workflows/test.yml)
+
+![编辑工作区弹窗](docs/assets/final-editor-dark.jpg)
+
+一个非官方社区插件：在侧边栏工作区的 `…` / 右键菜单中选择 **管理文件夹**，打开和 Codex “编辑项目”同风格的工作区编辑弹窗。主文件夹保持不变，附加文件夹由该 workspace 的所有会话共享；Agent 创建、恢复或 fork 时，宿主自动为它注册 DSH 的额外可写根。
+
+## 功能
+
+- **工作区级多文件夹**：在 **编辑工作区 → 源文件夹** 中查看主文件夹和所有附加文件夹；
+- **一步添加**：点击 **添加文件夹** 直接打开 DSH 的宿主目录选择器，选中后自动校验、规范化并加入草稿；不需要输入绝对路径；
+- **草稿 + 保存**：移除、添加都先修改本地草稿，只有点 **保存** 才以一次原子替换写入；
+- **沙箱感知**：在 `workspace-write` 下，Host 通过 `sandboxPolicy.registerWritableRoot` 为同项目 live Agent 注册额外可写根；`read-only` 仍只读；
+- **模型可见**：下一次模型请求会带上附加目录、完整路径和使用说明；`glob`/`grep` 搜附加目录时需要把该目录的绝对路径作为 `path` 传入；
+- **可访问性**：模态对话框的焦点圈定、Escape、ARIA label/description、live region 和错误提示；
+- **工作区隔离**：只影响所属 workspace；目录缺失时显示“不可用”，移除不会删除磁盘上的文件；
+- **owner-only API**：管理接口复用 DSH 的认证并要求本地 workspace owner。
+
+## 安装
+
+当前支持的 DSH 版本：**0.3.0-rc.3**（`engines.dsh: ^0.3.0-rc.3`）。Node.js 22+ 用于跑测试。
+
+```sh
+git clone https://github.com/yuchengpersonal/dsh-workspace-folders.git
+cd dsh-workspace-folders
+```
+
+然后在 DSH 中安装本地 bundle：
+
+- 打开 **Plugins → Add plugin**，选择克隆下来的 `plugin/` 目录；
+- 或者用 DSH Host 的 `plugin_manager` 工具：`install_bundle` target 指向 `<repo-root>/plugin`。
+
+更完整的安装、使用与限制见 [plugin/README.md](plugin/README.md)。
+
+### 使用
+
+1. 在侧边栏工作区行上点 `…` 或右键，选择 **管理文件夹**；
+2. 弹窗列出 **源文件夹**，用 **添加文件夹** / `×` 修改本地草稿，最后点 **保存**；
+3. 关闭或取消会丢弃未保存的草稿；主文件夹不能从列表中移除。
+
+## 设计边界
+
+| 能力 | 当前实现 |
+|---|---|
+| 多个附加文件夹、工作区级共享、worktree 继承 | 支持 |
+| 主目录 | 固定为 DSH workspace path，**不支持 Make primary** |
+| 文件读写与 Bash | 新增可写根遵循同一个 sandbox policy |
+| `glob` / `grep` | 默认不合并多根；传附加目录的绝对 `path` |
+| 文件树 / Diff review | 仍以主目录为准 |
+| 外部目录配置 | 按 workspace 保存在 DSH storage domain，不写进项目目录 |
+
+与 Codex 的逐项对照以及 v1 边界见 [设计文档](docs/03-design.md)。
+
+## 调研与文档
+
+| 内容 | 文件 |
+|---|---|
+| Codex 多文件夹能力调研（官方文档与 CLI 证据） | [docs/01-codex-research.md](docs/01-codex-research.md) |
+| DSH 扩展点、安全边界与限制 | [docs/02-dsh-analysis.md](docs/02-dsh-analysis.md) |
+| 设计、数据模型、HTTP API 与交互 | [docs/03-design.md](docs/03-design.md) |
+| 自动化测试、真实验证记录与已知限制 | [docs/04-verification.md](docs/04-verification.md) |
+| 插件使用说明 | [plugin/README.md](plugin/README.md) |
+| 贡献指南 | [CONTRIBUTING.md](CONTRIBUTING.md) |
+
+## 开发
+
+```sh
+cd plugin
+node --test tests/*.test.mjs
+```
+
+测试使用 Node 内置的 `node:test`，没有额外的运行时依赖。CI 在每次 push / PR 上运行同一套测试。
+
+## English overview
+
+Workspace Folders is an unofficial community plugin for DeepSeek Harness 0.3.0-rc.3. It adds a workspace-level folder manager: open the workspace's context menu, choose **Manage folders**, and edit **Source folders** in a Codex-style modal. **Add folder** opens the native directory chooser directly. Changes are kept as a local draft and committed atomically on **Save**. The primary folder stays fixed; additional folders are shared by all sessions in the workspace and become writable under `workspace-write` through `sandboxPolicy.registerWritableRoot` (read-only stays read-only). Read the Chinese documentation above for design details and limitations.
+
+## License
+
+[MIT](LICENSE)

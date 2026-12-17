@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace folders",
+    "description": "Attach multiple folders to one workspace. Open the workspace's … menu in the sidebar and choose Manage folders to review the source folders. The primary folder is fixed; add existing folders or remove extra ones, then Save. Folders are shared by the workspace's sessions and stay subject to the current file policy (read-only stays read-only)."
+  }
+}

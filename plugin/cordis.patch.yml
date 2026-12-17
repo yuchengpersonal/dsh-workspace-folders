@@ -1,0 +1,3 @@
+- insert:
+    - id: workspace-folders
+      name: '@local/dsh-workspace-folders'

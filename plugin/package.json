@@ -1,0 +1,58 @@
+{
+  "name": "@local/dsh-workspace-folders",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Attach multiple folders to one DSH workspace, with shared per-project configuration and sandbox-aware access.",
+  "license": "MIT",
+  "author": "yuchengpersonal",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yuchengpersonal/dsh-workspace-folders.git"
+  },
+  "homepage": "https://github.com/yuchengpersonal/dsh-workspace-folders#readme",
+  "bugs": {
+    "url": "https://github.com/yuchengpersonal/dsh-workspace-folders/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "workspace",
+    "folders"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-context-menu"
+      ]
+    }
+  }
+}
