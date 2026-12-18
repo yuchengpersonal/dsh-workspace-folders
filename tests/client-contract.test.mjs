@@ -186,6 +186,10 @@ test('client contributes a workspace menu action and its editor overlay (not a c
   assert.equal(en['menu.edit'], 'Manage folders')
   assert.equal(zh['menu.edit'], '管理文件夹')
   assert.equal(zh['dialog.hint'], '由此工作区的所有会话共享。')
+  assert.equal(en['dialog.makePrimary'], 'Make primary')
+  assert.equal(zh['dialog.makePrimary'], '设为主文件夹')
+  assert.ok(en['dialog.primaryHint'].includes('New sessions'))
+  assert.ok(zh['status.primary'].includes('{name}'))
 
   // Every locale effect, style effect, and menu contribution cleans up.
   assert.ok(runtime.effects.length >= 3)
@@ -236,6 +240,18 @@ test('client uses the DSH modal pattern, theme tokens, and direct picker add flo
   }
   assert.ok(source.includes("action: 'preview'"))
   assert.ok(source.includes("action: 'replace'"))
+  assert.match(source, /function makePrimary\(folder\)/)
+  assert.match(source, /const previousPrimary = draftPrimary/)
+  assert.match(source, /primary: draftPrimary,[\s\S]*?paths: draftFolders\.map/)
+  assert.ok(source.includes('state.primaryAvailable'))
+  assert.ok(source.includes('dialog.makePrimaryLabel'))
+  const listStart = source.indexOf("h('ul', { className: 'wsf-editor-list' },")
+  const listEnd = source.indexOf('...draftFolders.map', listStart)
+  const primaryRowSource = source.slice(listStart, listEnd)
+  assert.ok(primaryRowSource.includes('draftPrimary'))
+  assert.ok(!primaryRowSource.includes('state.primary'))
+  assert.ok(source.includes('draftPrimaryAvailable'))
+  assert.match(source, /throw makeError\('picker_failed'\)/)
   assert.match(source, /async function addFolder\(\)[\s\S]*await pickDirectory\(\)[\s\S]*action: 'preview'/)
   // The add-folder control opens the native folder chooser directly: no
   // editable path field, no separate "add to list" step.

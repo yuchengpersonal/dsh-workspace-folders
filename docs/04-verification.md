@@ -1,11 +1,12 @@
 # 验证记录
 
-验证环境：macOS，DeepSeek Harness Desktop **0.3.0-rc.3**，profile `desktop`；使用一个本地工作区做验证。
+验证环境：macOS，DeepSeek Harness Desktop **0.3.0-rc.4**（v0.2.0 复核；早期 UI 验证在 0.3.0-rc.3），profile `desktop`；使用一个本地工作区做验证。
 
-本版本根据用户反馈进行了两轮 UI 调整：
+本版本（v0.2.0）在之前两轮 UI 调整之上增加 **Make primary**：
 
 1. **移除 composer 上方的文件夹条**，改为 Codex 式的工作区菜单入口 + “编辑工作区”弹窗（源文件夹列表 + 草稿 + 保存）；
-2. **添加文件夹改为直接打开宿主目录选择器**——没有路径输入框、没有“选择文件夹…”二级按钮、没有“添加到列表”步骤。选择后自动校验进入草稿，最后仍由 **保存** 原子提交。
+2. **添加文件夹改为直接打开宿主目录选择器**——没有路径输入框、没有“选择文件夹…”二级按钮、没有“添加到列表”步骤。选择后自动校验进入草稿，最后仍由 **保存** 原子提交；
+3. **Make primary**——附加行可在草稿中设为主文件夹；保存后新 chat（含 DSH 复用的 blank 顶层会话）从 primary 开始，已开始 turn 的会话/worktree 不迁移。记录 schema 升级为 v2（兼容 v1），授权按“源文件夹 − 会话当前 cwd”同步。
 
 详见 [设计文档](03-design.md)。
 
@@ -20,13 +21,14 @@ node --check lib/core.js
 node --test tests/*.test.mjs
 ```
 
-最终结果：**9 项测试全部通过**，0 失败（2 项 Client 契约 + 7 项 Host/存储/生命周期测试）。
+最终结果：**12 项测试全部通过**，0 失败（2 项 Client 契约 + 10 项 Host/存储/生命周期测试）。
 
-- **Host / 存储 / 生命周期（7 项）**：记录 schema；会话兼容 add/remove；重复/primary/根/文件/不存在拒绝；并发添加；非 owner/无 peer 403；重载后重新 apply 与 grant 重建；不可用目录；Workspace 隔离与 worktree；Agent 创建/销毁生命周期。
-- **工作区编辑器 API**：`GET ?workspaceId=...`；`preview` 只校验、规范化且不落盘；`replace` 用一次 canonical 数组整体提交；任一错误路径（如 `../missing` 或重复项）使整次 `replace` 在写入前失败；成功或清空后，项目内 **所有 live Agents** 的 grants 同步更新；未知 workspace 返回 `workspace_not_found`；旧的 `sessionId` add/remove 仍通过。
-- **Client 契约**：不再向 `conversation.input.dock` 注入；注册 `contextMenus` target=`workspace` 的 `workspace.folders` 菜单贡献（order 150）与 `contextMenu.icon`；注册 `shell.overlay` 的 `workspace-folders-editor`；en/zh key 一致且所有字面 `t('...')` key 有翻译；菜单文案最终为 `管理文件夹` / `Manage folders`（无省略号），footer 说明最终为 `由此工作区的所有会话共享。` / `Shared by every session in this workspace.`；**没有路径输入框 / 无 `type:'text'` / 无 `dialog.pathPlaceholder`**；`addFolder()` 先 `await pickDirectory()`，再 `preview`，成功才加入草稿。
+- **Host / 存储 / 生命周期（10 项）**：记录 schema v1/v2 兼容；会话兼容 add/remove；重复/primary/根/文件/不存在拒绝；并发添加；非 owner/无 peer 403；重载后重新 apply 与 grant 重建；不可用目录；Workspace 隔离与 worktree；Agent 创建/销毁生命周期；primary 设置/回滚/失败保护；blank 顶层会话（含 DSH New chat 的 blank reuse）应用 primary；有内容的 resume/fork、subagent 不迁移；worktree cwd 事件重算授权。
+- **工作区编辑器 API**：`GET ?workspaceId=...` 返回 `workspacePath/primary/primaryAvailable`；`preview` 可用草稿 primary 校验且不落盘；`replace` 用一次 canonical 数组 + primary 整体提交；任一错误路径使整次 `replace` 在写入前失败；旧客户端不传 primary 时保持当前值；成功或清空后，项目内 **所有 live Agents** 的 grants 按源集合与当前 cwd 同步；未知 workspace 返回 `workspace_not_found`；旧的 `sessionId` add/remove 仍通过。
+- **Client 契约**：不再向 `conversation.input.dock` 注入；注册 `contextMenus` target=`workspace` 的 `workspace.folders` 菜单贡献（order 150）与 `contextMenu.icon`；注册 `shell.overlay` 的 `workspace-folders-editor`；en/zh key 一致且所有字面 `t('...')` key 有翻译；菜单文案最终为 `管理文件夹` / `Manage folders`（无省略号），footer 说明最终为 `由此工作区的所有会话共享。` / `Shared by every session in this workspace.`；**没有路径输入框 / 无 `type:'text'` / 无 `dialog.pathPlaceholder`**；`addFolder()` 先 `await pickDirectory()`，再 `preview`，成功才加入草稿；含 Make primary 双语 key、`primary: draftPrimary` 的 preview/replace payload 与 `wsf-editor-make-primary` 按钮。
 - **Client 静态无障碍/主题契约**：使用 DSH modal/elevation/radius/theme token；无硬编码 hex/rgb/hsl 颜色；不 import `@deepseek-ai/dsh-client-ui-primitives`；含 `role="dialog"`、`aria-modal`、`aria-labelledby`、`aria-describedby`、`aria-live`、`aria-busy`、`role="status"`、Escape/Tab 焦点处理；不使用 `document.body.appendChild`。
 - **直接选择器相关**：`addFolder` 仅在 `pickDirectory()` 返回非空字符串时调用 `preview`；取消选择器不修改草稿；错误保存到 dialog 的 `role="alert"` 区域；`error.picker_failed` 文案不再提示路径输入。
+- **primary 相关**：`folderRecordSchema.parse` 接受 v1 → v2 归一化并校验 primary 与 paths 不重叠；`primary` 覆盖只在 ≠ workspacePath 时写入；切换 primary 后旧 primary 成为附加目录；blank 顶层（DSH `turnBoundaryOf` 的 lastTurn 0/openTurnStartSeq null、无 origin、delegationDepth 0）且 cwd 为 workspacePath 或已附加 source 时，在新会话、reuse resume 和 primary 保存后的 live blank 上调用 `workingDirectory.set`；有内容的会话与首轮前进入的 blank worktree（cwd 不在 source 集合）不迁移；`workspace-root/change` 后重新同步 grants。
 
 ## 2. 安装与激活
 
@@ -82,8 +84,6 @@ UI 重做前后均用 `plugin_manager set_plugin include:workspace-folders enabl
 
 ### 3.2 最终一轮：Add folder 直接打开目录选择器
 
-![最终编辑工作区弹窗（深色主题；无路径输入框，footer 一行）](assets/final-editor-dark.jpg)
-
 1. 重新应用最终代码后，实际打开工作区菜单：菜单项为 `管理文件夹`（无省略号）。
 2. 打开 **编辑工作区** 弹窗：无障碍树中只有 `添加文件夹` 按钮；**没有** `AXTextField`、没有“绝对路径”placeholder、没有“选择文件夹…”二级按钮、没有“添加到列表”；footer 确认为一行 `由此工作区的所有会话共享。`。
 3. 通过 AX 点击 `添加文件夹` 后，检查系统进程，出现由 DSH 宿主目录选择器启动的进程：
@@ -100,7 +100,7 @@ UI 重做前后均用 `plugin_manager set_plugin include:workspace-folders enabl
 - footer 说明缩短为一行：`由此工作区的所有会话共享。` / `Shared by every session in this workspace.`（较早两行说明被删除）；
 - Add folder 流程按反馈改为一步：`添加文件夹` → 直接 `ctx.uiWorkspace.pickDirectory()` 打开目录选择器；无输入框、无“选择文件夹…”二级按钮、无“添加到列表”；选中后自动 `preview` 入草稿，用户最后统一 **保存**；
 - 选择/校验中显示“正在添加文件夹…”并禁用控件；取消选择器不会修改草稿；`error.picker_failed` 文案改为“无法打开文件夹选择器，请重试。”，不再建议路径输入；
-- 9 项自动化测试在以上修改后通过。
+- 当时 9 项自动化测试在以上修改后通过。
 
 ## 5. UX 评审
 
@@ -121,10 +121,38 @@ UI 重做前后均用 `plugin_manager set_plugin include:workspace-folders enabl
 - **窄屏、触屏、真实读屏器**：未单独验证；CSS 无硬编码颜色并使用 DSH tokens。深色主题已在解锁后实际查看菜单/弹窗。
 - **真实重启整个 DSH 进程 / 跨 workspace GUI**：由自动化测试与插件重载覆盖；未关闭 App 重启。
 - **非临时目录写试验**：未为测试授予用户个人目录；权限来源由 DSH policy 上下文显示与自动化 `registerWritableRoot` 断言证明。
-- **旧 UI 截图**：早先带路径输入框/长说明的截图已删除；本文件只保留最终深色主题的编辑工作区截图。
+- **UI 截图**：早先带路径输入框/长说明以及不含 Make primary 的截图已删除；本轮未保留新截图，界面通过运行中 DSH 的 AX tree / 实际按钮操作验证。
 
 ## 7. v0.1.1：GitHub 仓库根目录安装修复
 
 DSH 插件页的 **Git 仓库** 输入框会把填写的仓库当作插件包根目录读取。v0.1.0 的 `plugin/package.json` 在 `plugin/` 子目录，仓库根没有 `dsh.bundle` 声明，直接填仓库 URL 会报“这个包没有声明组合包，不能作为插件管理”。v0.1.1 将 DSH bundle 的所有包文件（`package.json`、`index.js`、`client.js`、以及 `lib/`、`locale/`、`tests/` 等）提升到仓库根目录；把该仓库 URL 或克隆后的仓库根目录交给插件管理器时，`dsh.bundle` 可被直接发现。
 
 调整后在本机以仓库根目录重新安装：`@local/dsh-workspace-folders@0.1.1`，插件启用并应用成功；9 项自动化测试全部通过。v0.1.0 的旧 layout 保留在历史上的 tag/release 中，不建议再从根 URL 安装该 tag。
+
+## 8. v0.2.0：Make primary 与独立审查修复
+
+### 审查后修复
+
+- **草稿 primary 显示错误**：顶部主行现在渲染 `draftPrimary` / `draftPrimaryAvailable`，不再是加载时的 `state.primary`；点击“设为主文件夹”后，新 primary 成为唯一主行，旧 primary 只作为一条附加行出现，且不显示移除按钮。
+- **primary 根目录防护**：`resolveRequestedPrimary` 和 record v2 schema 都拒绝把 `/`（或盘符根）设为覆盖 primary，避免新会话的 workspace-write 根变成整个文件系统。
+- **DSH“新会话”复用 blank**：DSH 会复用未开始 turn 的 blank Session，因此此前仅 `source === 'startup'` 的条件会漏掉一半新会话。现在按 DSH 自己的 `turnBoundaryOf`（`lastTurn === 0`、`openTurnStartSeq === null`）判断：顶层 blank 且 cwd 为 workspacePath / 已附加 source（含 resume/reuse 和 primary 变更时的 live blank）跟随 primary；已开始任何 turn 的会话、有历史的 resume/fork、subagent/side/rewind 不迁移。DSH Forge 首轮前的 blank worktree cwd 不在 source 集合，也不迁移。
+- **dispose 竞态**：新增 `disposedAgents` 与 session 级串行锁；`syncProject`、`agent/created`、初始化与授权注册在异步等待前后都检查 Agent 是否仍 live，避免给已 dispose 的 Agent 重绑 grant、让下一个同 id 会话丢失授权。
+- **其他**：选择器抛错保留“无法打开文件夹选择器”的专用错误；Make primary 的 `aria-label` / title 带完整路径；directory-only fallback 禁止写 primary；preview 可带草稿 primary；project/session 分别加锁。
+
+### 自动化验证
+
+`node --check` 通过；`node --test tests/*.test.mjs` 为 **12/12 通过**。新增覆盖：v1→v2 记录解析与根 primary 拒绝、primary 的原子 replace/旧客户端省略 primary、blank 顶层会话在 resume/reuse 下跟随 primary、非 blank resume 不迁移、subagent 不迁移、worktree `workspace-root/change` 后 grants 重算、dispose 后同 id 新 Agent 可重新获得授权。
+
+### 真实界面验证（macOS，运行中的 DSH）
+
+1. 以两个临时目录作为附加文件夹（不显示在最终交付中），打开 **管理文件夹**：真实 AX tree 显示 “新会话从主文件夹开始。” 提示、每行 **设为主文件夹** 按钮及带完整路径的 aria-label；旧 primary 行不能移除。
+2. 点击 alpha 行的 **设为主文件夹**：AX tree 顶部主行立刻变为 alpha，旧 primary 只出现一次且带 **设为主文件夹** / ×；附加行变为旧 primary 与 beta；aria-live 播报“已将 dsh-wsf-primary-ui-alpha 设为主文件夹。点击“保存”后生效。”
+3. 点击 **保存**：弹窗关闭，toast 显示“工作区文件夹已保存。”；storage 中记录变为 `version:2, primary: alpha, paths:[old primary, beta]`；系统工作区上下文立即把 alpha 标为 `(default for new sessions)`，当前会话 cwd 仍是原 workspace path。
+4. 点击 **新建会话**：当时没有可复用的已有 blank，DSH 新建了一个 blank session；解压其 session v4 日志确认 `workspace-root/change → cwd=…/dsh-wsf-primary-ui-alpha`，证明 New chat 的新 blank 路径跟随 primary；随后切回原会话。DSH 复用已有 blank（`source=resume`）的路径由第 12 项自动化测试覆盖。
+5. 恢复测试前 storage（unit v1、folders 空），并将临时目录删除；重新启用插件后，该 blank 测试会话的 `workspace-root/change` 回到 workspacePath（blank 会话继续跟随默认 primary）。
+
+### 已知未/未完整覆盖
+
+- 原生 NSOpenPanel 内实际选中目录仍不可由 CUA 操作（见第 3.2 节）；本轮添加功能走了 API 测试和真实 UI 的 primary 按钮，不涉及选择器内点击。
+- 有历史的会话、有内容的 fork 和 worktree 的 cwd 未被 primary 迁移：由单元测试与本地 running DSH 当前会话观察验证；工作树本身的交互未在本轮重走创建流程。
+- 真实读屏器未运行；已用 AX tree 验证 label 含完整路径、aria-live 播报和焦点恢复路径。

@@ -1,6 +1,6 @@
 # DSH 现状与扩展点分析
 
-分析对象：本机正在运行的 DeepSeek Harness Desktop，版本 **0.3.0-rc.3**（`DSH_INSTALL_DIR` 指向 `app.asar` 内的 `@deepseek-ai/dsh`，`cordis_inspect Runtime.getVersion` 与 `package.json` 一致），profile 为 `desktop`。以下是阅读安装包 README/源码并用 `cordis_inspect` 查看实时服务后的结论。本文件在 UI 修订后已更新：最终界面使用工作区菜单 + 弹窗，不再使用 composer dock。
+分析对象：本机正在运行的 DeepSeek Harness Desktop，版本 **0.3.0-rc.4**（`DSH_INSTALL_DIR` 指向 `app.asar` 内的 `@deepseek-ai/dsh`，`cordis_inspect Runtime.getVersion` 与 `package.json` 一致），profile 为 `desktop`。以下是阅读安装包 README/源码并用 `cordis_inspect` 查看实时服务后的结论。本文件在 UI 修订后已更新：最终界面使用工作区菜单 + 弹窗，不再使用 composer dock。
 
 ## 1. 当前的工作区模型
 

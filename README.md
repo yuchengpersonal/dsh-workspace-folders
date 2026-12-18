@@ -4,15 +4,14 @@
 
 [![tests](https://github.com/yuchengpersonal/dsh-workspace-folders/actions/workflows/test.yml/badge.svg)](https://github.com/yuchengpersonal/dsh-workspace-folders/actions/workflows/test.yml)
 
-![编辑工作区弹窗](docs/assets/final-editor-dark.jpg)
-
-一个非官方社区插件：在侧边栏工作区的 `…` / 右键菜单中选择 **管理文件夹**，打开和 Codex “编辑项目”同风格的工作区编辑弹窗。主文件夹保持不变，附加文件夹由该 workspace 的所有会话共享；Agent 创建、恢复或 fork 时，宿主自动为它注册 DSH 的额外可写根。
+一个非官方社区插件：在侧边栏工作区的 `…` / 右键菜单中选择 **管理文件夹**，打开和 Codex “编辑项目”同风格的工作区编辑弹窗。可以把已附加目录 **设为主文件夹**；新 chat（DSH 可能复用的 blank 顶层会话）从 primary 开始，已经开始 turn 的会话与 worktree 不迁移。所有 source folders 由该 workspace 的会话共享，并按每个会话当前目录维护 DSH 可写根。
 
 ## 功能
 
 - **工作区级多文件夹**：在 **编辑工作区 → 源文件夹** 中查看主文件夹和所有附加文件夹；
+- **Make primary**：在附加文件夹行点 **设为主文件夹**，保存后新 chat（含 DSH 复用的 blank 顶层会话）从新 primary 开始；已开始 turn 的会话不迁移，subagent 不迁移；旧 primary 自动成为附加文件夹；
 - **一步添加**：点击 **添加文件夹** 直接打开 DSH 的宿主目录选择器，选中后自动校验、规范化并加入草稿；不需要输入绝对路径；
-- **草稿 + 保存**：移除、添加都先修改本地草稿，只有点 **保存** 才以一次原子替换写入；
+- **草稿 + 保存**：添加、移除和 primary 切换都先修改本地草稿，只有点 **保存** 才以一次原子替换写入；
 - **沙箱感知**：在 `workspace-write` 下，Host 通过 `sandboxPolicy.registerWritableRoot` 为同项目 live Agent 注册额外可写根；`read-only` 仍只读；
 - **模型可见**：下一次模型请求会带上附加目录、完整路径和使用说明；`glob`/`grep` 搜附加目录时需要把该目录的绝对路径作为 `path` 传入；
 - **可访问性**：模态对话框的焦点圈定、Escape、ARIA label/description、live region 和错误提示；
@@ -21,7 +20,7 @@
 
 ## 安装
 
-当前支持的 DSH 版本：**0.3.0-rc.3**（`engines.dsh: ^0.3.0-rc.3`）。Node.js 22+ 用于跑测试。
+当前在 DSH **0.3.0-rc.4** 上验证；`engines.dsh: ^0.3.0-rc.3` 允许该版本。Node.js 22+ 用于跑测试。
 
 **从 GitHub 直接安装（推荐，v0.1.1 起）**：在 DSH 的 **Plugins → Add plugin → 安装第三方插件 → Git 仓库** 中输入：
 
@@ -46,21 +45,21 @@ cd dsh-workspace-folders
 ### 使用
 
 1. 在侧边栏工作区行上点 `…` 或右键，选择 **管理文件夹**；
-2. 弹窗列出 **源文件夹**，用 **添加文件夹** / `×` 修改本地草稿，最后点 **保存**；
-3. 关闭或取消会丢弃未保存的草稿；主文件夹不能从列表中移除。
+2. 弹窗列出 **源文件夹**，用 **添加文件夹** / `×` 修改本地草稿；点附加行的 **设为主文件夹** 可切换 primary，最后点 **保存**；
+3. 关闭或取消会丢弃未保存的草稿；当前 primary 不能直接移除，切换后旧 primary 会留在附加列表中；primary 只作用于尚未开始 turn 的 blank 顶层会话（DSH“新会话”会复用这种 blank）。
 
 ## 设计边界
 
 | 能力 | 当前实现 |
 |---|---|
 | 多个附加文件夹、工作区级共享、worktree 继承 | 支持 |
-| 主目录 | 固定为 DSH workspace path，**不支持 Make primary** |
+| 主目录 | 可在已附加源中切换 **Make primary**；新 chat 从 primary 开始，已有内容的会话/worktree 不迁移 |
 | 文件读写与 Bash | 新增可写根遵循同一个 sandbox policy |
 | `glob` / `grep` | 默认不合并多根；传附加目录的绝对 `path` |
-| 文件树 / Diff review | 仍以主目录为准 |
+| 文件树 / Diff review | 仍是单根视图，不额外展示附加目录 |
 | 外部目录配置 | 按 workspace 保存在 DSH storage domain，不写进项目目录 |
 
-与 Codex 的逐项对照以及 v1 边界见 [设计文档](docs/03-design.md)。
+与 Codex 的逐项对照以及边界见 [设计文档](docs/03-design.md)。
 
 ## 调研与文档
 
@@ -83,7 +82,7 @@ node --test tests/*.test.mjs
 
 ## English overview
 
-Workspace Folders is an unofficial community plugin for DeepSeek Harness 0.3.0-rc.3. It adds a workspace-level folder manager: open the workspace's context menu, choose **Manage folders**, and edit **Source folders** in a Codex-style modal. **Add folder** opens the native directory chooser directly. Changes are kept as a local draft and committed atomically on **Save**. The primary folder stays fixed; additional folders are shared by all sessions in the workspace and become writable under `workspace-write` through `sandboxPolicy.registerWritableRoot` (read-only stays read-only). Read the Chinese documentation above for design details and limitations.
+Workspace Folders is an unofficial community plugin for DeepSeek Harness 0.3.0-rc.4. It adds a workspace-level folder manager: open the workspace's context menu, choose **Manage folders**, and edit **Source folders** in a Codex-style modal. **Add folder** opens the native directory chooser directly. Changes are kept as a local draft and committed atomically on **Save**. Any attached folder can be **Make primary**; new top-level sessions start there, while existing sessions and worktrees keep their current directory. All source folders are shared by the workspace and become writable under `workspace-write` through `sandboxPolicy.registerWritableRoot` (read-only stays read-only). Read the Chinese documentation above for design details and limitations.
 
 ## License
 

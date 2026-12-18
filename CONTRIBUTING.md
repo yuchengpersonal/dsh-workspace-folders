@@ -4,7 +4,7 @@ Thanks for taking a look at Workspace Folders.
 
 ## Development setup
 
-Requirements: Node.js 22 or newer, and DeepSeek Harness Desktop **0.3.0-rc.3** for manual testing.
+Requirements: Node.js 22 or newer, and DeepSeek Harness Desktop **0.3.0-rc.4** for manual testing.
 
 ```sh
 node --test tests/*.test.mjs

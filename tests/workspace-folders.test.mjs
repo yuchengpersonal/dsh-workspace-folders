@@ -17,6 +17,15 @@ function endpoint(sessionId) {
   return `/api/workspace-folders?sessionId=${encodeURIComponent(sessionId)}`
 }
 
+async function waitFor(predicate, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail('condition was not met before the deadline')
+}
+
 async function requestJson(harness, { method = 'GET', path: requestPath = endpoint('s1'), body, peerKind = 'owner' } = {}) {
   const peer = peerKind === null ? undefined : { principal: { kind: peerKind } }
   const server = http.createServer((req, res) => {
@@ -88,7 +97,11 @@ async function createWorld() {
   } = {}) {
     const agents = sessions.map(id => ({
       id,
-      session: { id, header: { cwd: workspacePath } },
+      session: {
+        id,
+        header: { cwd: workspacePath },
+        _turnBoundary: { openTurnStartSeq: null, lastTurn: 1 },
+      },
     }))
     const workspace = {
       id: workspaceId,
@@ -100,6 +113,17 @@ async function createWorld() {
     }
     const activeGrants = new Map()
     const grantEvents = []
+    const workingDirectoryCalls = []
+    const workingDirectory = {
+      get(session) {
+        return session._cwd ?? workspacePath
+      },
+      async set(agent, directory) {
+        workingDirectoryCalls.push({ sessionId: agent.session.id, directory })
+        agent.session._cwd = directory
+        return directory
+      },
+    }
     const contexts = []
     const cleanups = []
     const listeners = new Map()
@@ -133,16 +157,19 @@ async function createWorld() {
           }
         }
         if (name === 'workspaceFiles') return undefined
-        if (name === 'workingDirectory') return { get: session => session._cwd ?? workspacePath }
+        if (name === 'workingDirectory') return workingDirectory
         return undefined
       },
       agents: {
         list: () => agents.slice(),
         get: id => agents.find(agent => agent.id === id),
+        turnBoundaryOf: session => session._turnBoundary ?? { openTurnStartSeq: null, lastTurn: 1 },
       },
       storageDomain: {
         async open(spec) {
           assert.equal(spec.name, 'workspace_folders')
+          assert.equal(spec.version, 2)
+          assert.deepEqual(spec.compatibleVersions, [1])
           for (const record of domainData.values()) spec.tables.folders.valueSchema.parse(record)
           return {
             table(name) {
@@ -222,19 +249,32 @@ async function createWorld() {
       agents,
       activeGrants,
       grantEvents,
+      workingDirectoryCalls,
       warnings,
       hasGrant(sessionId, directory) {
         return activeGrants.has(`${sessionId}\0${directory}`)
       },
-      async emit(event, payload) {
+      async emit(event, ...args) {
         for (const listener of [...(listeners.get(event) ?? [])]) {
-          await listener(payload)
+          await listener(...args)
         }
       },
-      async addAgent(id) {
-        const agent = { id, session: { id, header: { cwd: workspacePath } } }
+      async disposeAgent(agent) {
+        await this.emit('agent/disposed', { agent })
+        const index = agents.indexOf(agent)
+        if (index >= 0) agents.splice(index, 1)
+      },
+      async addAgent(id, source = 'startup', { blank = source === 'startup' } = {}) {
+        const agent = {
+          id,
+          session: {
+            id,
+            header: { cwd: workspacePath },
+            _turnBoundary: { openTurnStartSeq: null, lastTurn: blank ? 0 : 1 },
+          },
+        }
         agents.push(agent)
-        await this.emit('agent/created', { agent, source: 'startup' })
+        await this.emit('agent/created', { agent, source })
         return agent
       },
       async close() {
@@ -258,10 +298,24 @@ async function createWorld() {
 
 test('record validation and pure add/remove rules are strict', () => {
   assert.deepEqual(folderRecordSchema.parse({ version: 1, paths: ['/a', '/b', '/a'] }), {
-    version: 1,
+    version: 2,
     paths: ['/a', '/b'],
   })
-  assert.throws(() => folderRecordSchema.parse({ version: 2, paths: [] }), /version/)
+  assert.deepEqual(folderRecordSchema.parse({ version: 2, paths: ['/a'], primary: '/p' }), {
+    version: 2,
+    paths: ['/a'],
+    primary: '/p',
+  })
+  assert.throws(() => folderRecordSchema.parse({ version: 3, paths: [] }), /version/)
+  assert.throws(
+    () => folderRecordSchema.parse({ version: 2, paths: ['/a'], primary: '/a' }),
+    /primary cannot also be an additional folder/,
+  )
+  assert.throws(() => folderRecordSchema.parse({ version: 2, paths: [], primary: 'relative' }), /primary must be absolute/)
+  assert.throws(
+    () => folderRecordSchema.parse({ version: 2, paths: [], primary: path.parse(process.cwd()).root }),
+    /primary cannot be a filesystem root/,
+  )
   assert.throws(() => folderRecordSchema.parse({ version: 1, paths: ['relative'] }), /absolute/)
   assert.throws(() => folderRecordSchema.parse({ version: 1, paths: [42] }), /non-empty strings/)
 
@@ -275,10 +329,11 @@ test('record validation and pure add/remove rules are strict', () => {
   assert.deepEqual(removeStoredPath(['/a', '/b'], '/a'), ['/b'])
   assert.throws(() => removeStoredPath(['/a'], '/missing'), error => error instanceof FolderError && error.code === 'folder_not_listed')
 
-  const text = renderFolderContext(['/repo/backend'], '/repo/frontend')
-  assert.match(text, /Additional workspace folders/)
+  const text = renderFolderContext('/repo/frontend', ['/repo/backend'], '/repo/current')
+  assert.match(text, /Workspace source folders shared by this project/)
+  assert.match(text, /"\/repo\/frontend" \(default for new sessions\)/)
   assert.match(text, /"\/repo\/backend"/)
-  assert.match(text, /"\/repo\/frontend"/)
+  assert.match(text, /current session working directory is "\/repo\/current"/)
   assert.match(text, /glob and grep/)
   assert.match(text, /read-only/)
 })
@@ -307,10 +362,10 @@ test('Host API adds, persists, removes, and reconciles live sandbox grants', asy
   assert.equal(harness.hasGrant('s1', shared), true)
   assert.equal(harness.warnings.length, 0)
   assert.deepEqual([...world.domainData.keys()], ['workspace:ws-test'])
-  assert.deepEqual(world.domainData.get('workspace:ws-test'), { version: 1, paths: [shared] })
+  assert.deepEqual(world.domainData.get('workspace:ws-test'), { version: 2, paths: [shared] })
 
   const text = harness.context.text({ agent: harness.agents[0] })
-  assert.match(text, /Additional workspace folders/)
+  assert.match(text, /Workspace source folders shared by this project/)
   assert.match(text, new RegExp(shared.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   assert.match(text, /glob and grep/)
 
@@ -377,7 +432,7 @@ test('Host API adds, persists, removes, and reconciles live sandbox grants', asy
   assert.equal(harness.hasGrant('s2', await fs.realpath(world.dirs.alpha)), true)
   assert.match(
     harness.context.text({ agent: harness.agents.find(agent => agent.id === 's2') }),
-    /Additional workspace folders/,
+    /Workspace source folders shared by this project/,
   )
 
   const removed = await requestJson(harness, {
@@ -448,7 +503,7 @@ test('folder records survive plugin reload and grants are rebuilt for existing s
   const state = await requestJson(second)
   assert.deepEqual(state.json.state.folders.map(folder => folder.path), [shared])
   assert.deepEqual(state.json.state.activeGrants, [shared])
-  assert.match(second.context.text({ agent: second.agents[0] }), /Additional workspace folders/)
+  assert.match(second.context.text({ agent: second.agents[0] }), /Workspace source folders shared by this project/)
 
   const removed = await requestJson(second, {
     method: 'POST',
@@ -523,20 +578,30 @@ test('folder sets and grants stay isolated between workspaces, and worktree cwd 
   assert.deepEqual(secondState.json.state.activeGrants, [])
   assert.equal(second.hasGrant('second-session', shared), false)
   assert.equal(second.context.text({ agent: second.agents[0] }), '')
-  assert.match(first.context.text({ agent: first.agents[0] }), /Additional workspace folders/)
+  assert.match(first.context.text({ agent: first.agents[0] }), /Workspace source folders shared by this project/)
 
   // Entering a worktree changes the runtime cwd (and therefore relative path
   // resolution), but the original workspace membership still owns the set.
-  first.agents[0].session._cwd = path.join(world.base, 'worktree')
+  const primaryPath = await fs.realpath(world.primary)
+  const worktree = path.join(world.base, 'worktree')
+  first.agents[0].session._cwd = worktree
+  await first.emit('session/event', first.agents[0].session, {
+    type: 'workspace-root/change',
+    data: { cwd: worktree },
+    seq: 1,
+    time: 1,
+  })
+  await waitFor(() => first.hasGrant('first-session', primaryPath))
   const worktreeState = await requestJson(first, { path: endpoint('first-session') })
   assert.equal(worktreeState.status, 200)
-  assert.equal(worktreeState.json.state.primary, await fs.realpath(world.primary))
-  assert.equal(worktreeState.json.state.workingDirectory, path.join(world.base, 'worktree'))
+  assert.equal(worktreeState.json.state.primary, primaryPath)
+  assert.equal(worktreeState.json.state.workingDirectory, worktree)
   assert.match(
     first.context.text({ agent: first.agents[0] }),
-    new RegExp(`primary working directory is still "${path.join(world.base, 'worktree').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`),
+    new RegExp(`current session working directory is "${worktree.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`),
   )
   assert.equal(first.hasGrant('first-session', shared), true)
+  assert.equal(first.hasGrant('first-session', primaryPath), true)
 })
 
 test('agent disposal releases only that session and later agents are initialized again', async t => {
@@ -555,7 +620,7 @@ test('agent disposal releases only that session and later agents are initialized
 
   const second = await harness.addAgent('s2')
   assert.equal(harness.hasGrant('s2', shared), true)
-  await harness.emit('agent/disposed', { agent: second })
+  await harness.disposeAgent(second)
   assert.equal(harness.hasGrant('s2', shared), false)
   assert.equal(harness.hasGrant('s1', shared), true)
 
@@ -614,7 +679,7 @@ test('workspace editor API previews paths and replaces the whole set atomically 
   })
   assert.equal(saved.status, 200)
   assert.deepEqual(saved.json.state.folders.map(folder => folder.path), [shared, alpha])
-  assert.deepEqual(world.domainData.get('workspace:ws-test'), { version: 1, paths: [shared, alpha] })
+  assert.deepEqual(world.domainData.get('workspace:ws-test'), { version: 2, paths: [shared, alpha] })
   for (const sessionId of ['s1', 's2']) {
     assert.equal(harness.hasGrant(sessionId, shared), true)
     assert.equal(harness.hasGrant(sessionId, alpha), true)
@@ -629,7 +694,7 @@ test('workspace editor API previews paths and replaces the whole set atomically 
   })
   assert.equal(failed.status, 404)
   assert.equal(failed.json.error.code, 'folder_not_found')
-  assert.deepEqual(world.domainData.get('workspace:ws-test'), { version: 1, paths: [shared, alpha] })
+  assert.deepEqual(world.domainData.get('workspace:ws-test'), { version: 2, paths: [shared, alpha] })
   assert.equal(harness.hasGrant('s1', shared), true)
   assert.equal(harness.hasGrant('s1', alpha), true)
 
@@ -639,7 +704,7 @@ test('workspace editor API previews paths and replaces the whole set atomically 
   })
   assert.equal(duplicate.status, 409)
   assert.equal(duplicate.json.error.code, 'folder_duplicate')
-  assert.deepEqual(world.domainData.get('workspace:ws-test'), { version: 1, paths: [shared, alpha] })
+  assert.deepEqual(world.domainData.get('workspace:ws-test'), { version: 2, paths: [shared, alpha] })
 
   const cleared = await requestJson(harness, {
     method: 'POST',
@@ -662,4 +727,247 @@ test('workspace editor API previews paths and replaces the whole set atomically 
   })
   assert.equal(unknownWrite.status, 404)
   assert.equal(unknownWrite.json.error.code, 'workspace_not_found')
+})
+
+test('primary override applies to blank top-level sessions, and non-blank sessions keep their cwd', async t => {
+  const world = await createWorld()
+  t.after(() => fs.rm(world.base, { recursive: true, force: true }))
+  const harness = await world.createHarness({ sessions: ['s1'] })
+  t.after(() => harness.close())
+
+  const base = await fs.realpath(world.primary)
+  const shared = await fs.realpath(world.dirs.shared)
+  const alpha = await fs.realpath(world.dirs.alpha)
+  const missing = path.join(world.base, 'missing-primary')
+
+  // The picker validates against the draft's primary, not only the saved one.
+  const draftPreview = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'preview', workspaceId: 'ws-test', path: base, primary: alpha },
+  })
+  assert.equal(draftPreview.status, 200)
+  assert.equal(draftPreview.json.folder.path, base)
+  const draftSelf = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'preview', workspaceId: 'ws-test', path: base, primary: base },
+  })
+  assert.equal(draftSelf.status, 409)
+  assert.equal(draftSelf.json.error.code, 'folder_is_primary')
+  const missingPrimary = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'preview', workspaceId: 'ws-test', path: shared, primary: missing },
+  })
+  assert.equal(missingPrimary.status, 404)
+  assert.equal(missingPrimary.json.error.code, 'folder_not_found')
+
+  const saved = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'replace', workspaceId: 'ws-test', primary: alpha, paths: [base, shared] },
+  })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.json.state.primary, alpha)
+  assert.equal(saved.json.state.workspacePath, base)
+  assert.equal(saved.json.state.primaryAvailable, true)
+  assert.deepEqual(saved.json.state.folders.map(folder => folder.path), [base, shared])
+  assert.deepEqual(world.domainData.get('workspace:ws-test'), {
+    version: 2,
+    paths: [base, shared],
+    primary: alpha,
+  })
+
+  const rootPrimary = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'replace', workspaceId: 'ws-test', primary: path.parse(base).root, paths: [] },
+  })
+  assert.equal(rootPrimary.status, 400)
+  assert.equal(rootPrimary.json.error.code, 'folder_is_root')
+  assert.equal(world.domainData.get('workspace:ws-test').primary, alpha)
+
+  // Changing the primary never moves an existing chat. The old default stays
+  // its implicit root and the new primary is now one of its additional roots.
+  assert.equal(harness.workingDirectoryCalls.length, 0)
+  assert.equal(harness.hasGrant('s1', base), false)
+  assert.equal(harness.hasGrant('s1', alpha), true)
+  assert.equal(harness.hasGrant('s1', shared), true)
+  const existingState = await requestJson(harness, { path: endpoint('s1') })
+  assert.equal(existingState.json.state.primary, alpha)
+  assert.equal(existingState.json.state.workingDirectory, world.primary)
+
+  // Older clients omit primary on replace: that keeps the current override.
+  const legacyReplace = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'replace', workspaceId: 'ws-test', paths: [base, shared] },
+  })
+  assert.equal(legacyReplace.status, 200)
+  assert.equal(legacyReplace.json.state.primary, alpha)
+  assert.equal(world.domainData.get('workspace:ws-test').primary, alpha)
+
+  const fresh = await harness.addAgent('s2')
+  assert.deepEqual(harness.workingDirectoryCalls, [{ sessionId: 's2', directory: alpha }])
+  assert.equal(fresh.session._cwd, alpha)
+  assert.equal(harness.hasGrant('s2', alpha), false)
+  assert.equal(harness.hasGrant('s2', base), true)
+  assert.equal(harness.hasGrant('s2', shared), true)
+  const freshState = await requestJson(harness, { path: endpoint('s2') })
+  assert.equal(freshState.json.state.primary, alpha)
+  assert.equal(freshState.json.state.workingDirectory, alpha)
+
+  // A resumed session is not a new chat and must not be moved.
+  const resumed = await harness.addAgent('s3', 'resume')
+  assert.equal(harness.workingDirectoryCalls.length, 1)
+  assert.equal(resumed.session._cwd, undefined)
+  const resumedState = await requestJson(harness, { path: endpoint('s3') })
+  assert.equal(resumedState.json.state.workingDirectory, world.primary)
+
+  // Seeded forks keep their inherited context instead of jumping to primary.
+  const fork = {
+    id: 's4',
+    session: {
+      id: 's4',
+      header: { cwd: base, isSeeded: true },
+      _turnBoundary: { openTurnStartSeq: null, lastTurn: 1 },
+    },
+  }
+  harness.agents.push(fork)
+  await harness.emit('agent/created', { agent: fork, source: 'startup' })
+  await waitFor(() => harness.hasGrant('s4', alpha))
+  assert.equal(harness.workingDirectoryCalls.length, 1)
+  assert.equal(fork.session._cwd, undefined)
+
+  // Moving primary back is also a swap: alpha becomes an additional folder.
+  const reset = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'replace', workspaceId: 'ws-test', primary: base, paths: [alpha, shared] },
+  })
+  assert.equal(reset.status, 200)
+  assert.equal(reset.json.state.primary, base)
+  assert.deepEqual(world.domainData.get('workspace:ws-test'), {
+    version: 2,
+    paths: [alpha, shared],
+  })
+
+  const conflicting = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'replace', workspaceId: 'ws-test', primary: alpha, paths: [alpha, shared] },
+  })
+  assert.equal(conflicting.status, 409)
+  assert.equal(conflicting.json.error.code, 'folder_is_primary')
+  const failedMissing = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'replace', workspaceId: 'ws-test', primary: missing, paths: [alpha, shared] },
+  })
+  assert.equal(failedMissing.status, 404)
+  assert.equal(failedMissing.json.error.code, 'folder_not_found')
+})
+
+test('primary override survives reload and an older v1 record is upgraded by the next write', async t => {
+  const world = await createWorld()
+  t.after(() => fs.rm(world.base, { recursive: true, force: true }))
+  const base = await fs.realpath(world.primary)
+  const shared = await fs.realpath(world.dirs.shared)
+  const alpha = await fs.realpath(world.dirs.alpha)
+  world.domainData.set('workspace:ws-test', { version: 1, paths: [shared] })
+
+  const first = await world.createHarness({ sessions: ['s1'] })
+  assert.equal(first.hasGrant('s1', shared), true)
+  const before = await requestJson(first, { path: '/api/workspace-folders?workspaceId=ws-test' })
+  assert.equal(before.json.state.primary, base)
+  assert.equal(before.json.state.primaryAvailable, true)
+  assert.deepEqual(before.json.state.folders.map(folder => folder.path), [shared])
+
+  const saved = await requestJson(first, {
+    method: 'POST',
+    body: { action: 'replace', workspaceId: 'ws-test', primary: alpha, paths: [base, shared] },
+  })
+  assert.equal(saved.status, 200)
+  assert.deepEqual(world.domainData.get('workspace:ws-test'), {
+    version: 2,
+    paths: [base, shared],
+    primary: alpha,
+  })
+  await first.close()
+
+  const second = await world.createHarness({ sessions: ['s1'] })
+  t.after(() => second.close())
+  const reloaded = await requestJson(second, { path: '/api/workspace-folders?workspaceId=ws-test' })
+  assert.equal(reloaded.json.state.primary, alpha)
+  assert.equal(reloaded.json.state.workspacePath, base)
+  assert.deepEqual(reloaded.json.state.folders.map(folder => folder.path), [base, shared])
+  await second.addAgent('s2')
+  assert.deepEqual(second.workingDirectoryCalls, [{ sessionId: 's2', directory: alpha }])
+})
+
+
+test('DSH new-chat reuse of a blank Session follows primary while non-blank resumes stay put', async t => {
+  const world = await createWorld()
+  t.after(() => fs.rm(world.base, { recursive: true, force: true }))
+  const harness = await world.createHarness({ sessions: ['s1'] })
+  t.after(() => harness.close())
+  const base = await fs.realpath(world.primary)
+  const shared = await fs.realpath(world.dirs.shared)
+  const alpha = await fs.realpath(world.dirs.alpha)
+
+  // A blank Session can be reused by DSH's New chat. It is a placeholder with
+  // no turns; it must follow primary. s1 is already non-blank and must not.
+  const blank = await harness.addAgent('s2', 'startup', { blank: true })
+  assert.equal(harness.workingDirectoryCalls.length, 0)
+  const saved = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'replace', workspaceId: 'ws-test', primary: alpha, paths: [base, shared] },
+  })
+  assert.equal(saved.status, 200)
+  assert.deepEqual(harness.workingDirectoryCalls, [{ sessionId: 's2', directory: alpha }])
+  assert.equal(blank.session._cwd, alpha)
+  assert.equal(harness.hasGrant('s2', base), true)
+  assert.equal(harness.hasGrant('s2', shared), true)
+  assert.equal(harness.hasGrant('s2', alpha), false)
+  const s1State = await requestJson(harness, { path: endpoint('s1') })
+  assert.equal(s1State.json.state.workingDirectory, world.primary)
+
+  // A cold blank reused by the Host resumes with source='resume'. It follows
+  // primary too; a non-blank resume and a blank subagent do not.
+  await harness.addAgent('s3', 'resume', { blank: true })
+  assert.deepEqual(harness.workingDirectoryCalls.at(-1), { sessionId: 's3', directory: alpha })
+  const nonBlankResume = await harness.addAgent('s4', 'resume')
+  assert.equal(harness.workingDirectoryCalls.length, 2)
+  assert.equal(nonBlankResume.session._cwd, undefined)
+
+  const subagent = {
+    id: 'subagent',
+    session: {
+      id: 'subagent',
+      header: { cwd: base, origin: 'subagent' },
+      _turnBoundary: { openTurnStartSeq: null, lastTurn: 0 },
+    },
+  }
+  harness.agents.push(subagent)
+  await harness.emit('agent/created', { agent: subagent, source: 'startup' })
+  assert.equal(harness.workingDirectoryCalls.length, 2)
+  assert.equal(subagent.session._cwd, undefined)
+
+  // DSH Forge can enter a worktree before the first turn while still blank.
+  // A cwd outside workspacePath / attached sources is not a new-chat start
+  // directory and must never be pulled back to primary.
+  const worktreePath = path.join(world.base, 'blank-worktree')
+  await fs.mkdir(worktreePath)
+  const blankWorktree = {
+    id: 'blank-worktree',
+    session: {
+      id: 'blank-worktree',
+      header: { cwd: base },
+      _turnBoundary: { openTurnStartSeq: null, lastTurn: 0 },
+      _cwd: await fs.realpath(worktreePath),
+    },
+  }
+  harness.agents.push(blankWorktree)
+  await harness.emit('agent/created', { agent: blankWorktree, source: 'startup' })
+  assert.equal(harness.workingDirectoryCalls.length, 2)
+  assert.equal(blankWorktree.session._cwd, await fs.realpath(worktreePath))
+  const sync = await requestJson(harness, {
+    method: 'POST',
+    body: { action: 'replace', workspaceId: 'ws-test', primary: alpha, paths: [base, shared] },
+  })
+  assert.equal(sync.status, 200)
+  assert.equal(harness.workingDirectoryCalls.length, 2)
+  assert.equal(blankWorktree.session._cwd, await fs.realpath(worktreePath))
 })

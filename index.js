@@ -6,6 +6,7 @@ import {
   addStoredPath,
   expandHome,
   folderDisplayName,
+  isFilesystemRoot,
   makeRecord,
   removeStoredPath,
   renderFolderContext,
@@ -116,14 +117,37 @@ export async function apply(ctx) {
 
   /** @type {Map<string, Map<string, () => void>>} */
   const grants = new Map()
-  /** @type {Map<string, string>} */
-  const projectKeys = new Map()
+  /** @type {Map<string, any>} */
+  const boundProjects = new Map()
   /** @type {Map<string, Promise<void>>} */
   const projectLocks = new Map()
+  /** @type {Map<string, Promise<void>>} */
+  const sessionLocks = new Map()
+  const disposedAgents = new WeakSet()
 
   const pathsOf = key => {
     const record = folders.get(key)
     return record === undefined ? [] : record.paths.slice()
+  }
+
+  function primaryOf(project) {
+    const record = folders.get(project.key)
+    return record?.primary ?? project.workspacePath
+  }
+
+  function sourcePathsOf(project) {
+    const record = folders.get(project.key)
+    return [primaryOf(project), ...(record?.paths ?? [])]
+  }
+
+  function isLiveAgent(agent) {
+    return !disposedAgents.has(agent) && ctx.agents.get(agent.session.id) === agent
+  }
+
+  function workingDirectoryOf(agent, project) {
+    return ctx.get('workingDirectory')?.get(agent.session)
+      ?? agent.session.header?.cwd
+      ?? primaryOf(project)
   }
 
   const activeGrantsOf = sessionId => [...(grants.get(sessionId)?.keys() ?? [])]
@@ -133,7 +157,7 @@ export async function apply(ctx) {
       key: `workspace:${workspace.id}`,
       workspaceId: workspace.id,
       workspaceTitle: workspace.title ?? null,
-      primary: await canonicalDirectory(workspace.path),
+      workspacePath: await canonicalDirectory(workspace.path),
     }
   }
 
@@ -143,7 +167,7 @@ export async function apply(ctx) {
       key: `directory:${primary}`,
       workspaceId: null,
       workspaceTitle: null,
-      primary,
+      workspacePath: primary,
     }
   }
 
@@ -247,14 +271,15 @@ export async function apply(ctx) {
       }
       grants.delete(sessionId)
     }
-    projectKeys.delete(sessionId)
+    boundProjects.delete(sessionId)
   }
 
   async function applyGrantsToAgent(agent, project) {
     const sessionId = agent.session.id
-    const previous = projectKeys.get(sessionId)
-    if (previous !== undefined && previous !== project.key) releaseAgent(sessionId)
-    projectKeys.set(sessionId, project.key)
+    if (!isLiveAgent(agent)) return false
+    const previous = boundProjects.get(sessionId)
+    if (previous !== undefined && previous.key !== project.key) releaseAgent(sessionId)
+    boundProjects.set(sessionId, project)
 
     let registered = grants.get(sessionId)
     if (registered === undefined) {
@@ -262,11 +287,16 @@ export async function apply(ctx) {
       grants.set(sessionId, registered)
     }
 
-    const currentPaths = pathsOf(project.key)
-    const currentSet = new Set(currentPaths)
+    // Every source folder is shared by the whole workspace. A session's own
+    // working directory is already an implicit root; grant the remaining
+    // sources. This also covers existing sessions after a primary change and
+    // worktree sessions whose cwd is no longer the workspace's primary.
+    const currentDirectory = await canonicalDirectory(workingDirectoryOf(agent, project))
+    if (!isLiveAgent(agent)) return false
+    const desired = new Set(sourcePathsOf(project).filter(folder => folder !== currentDirectory))
 
     for (const [folder, dispose] of [...registered]) {
-      if (currentSet.has(folder)) continue
+      if (desired.has(folder)) continue
       try {
         dispose()
       } catch (error) {
@@ -275,9 +305,10 @@ export async function apply(ctx) {
       registered.delete(folder)
     }
 
-    for (const folder of currentPaths) {
+    for (const folder of desired) {
       if (registered.has(folder)) continue
       if (!await isUsableDirectory(folder)) continue
+      if (!isLiveAgent(agent)) return false
       try {
         const dispose = ctx.sandboxPolicy.registerWritableRoot(agent.session, folder)
         if (typeof dispose === 'function') registered.set(folder, dispose)
@@ -287,22 +318,38 @@ export async function apply(ctx) {
     }
 
     if (registered.size === 0) grants.delete(sessionId)
+    return true
   }
 
   async function syncProject(projectKey) {
     for (const agent of ctx.agents.list()) {
       const sessionId = agent.session.id
       try {
-        const project = await projectForAgent(agent)
-        if (project?.key === projectKey) {
-          await applyGrantsToAgent(agent, project)
-        } else if (projectKeys.get(sessionId) === projectKey) {
-          releaseAgent(sessionId)
-        }
+        await serializeSession(sessionId, async () => {
+          if (!isLiveAgent(agent)) return
+          const project = await projectForAgent(agent)
+          if (project?.key === projectKey) {
+            await applyPrimaryToAgent(agent, project)
+            await applyGrantsToAgent(agent, project)
+          } else if (boundProjects.get(sessionId)?.key === projectKey) {
+            releaseAgent(sessionId)
+          }
+        })
       } catch (error) {
         logWarn(ctx, `failed to synchronize ${sessionId}`, error)
       }
     }
+  }
+
+  function serializeSession(sessionId, task) {
+    const previous = sessionLocks.get(sessionId) ?? Promise.resolve()
+    const result = previous.catch(() => {}).then(task)
+    const tail = result.then(() => {}, () => {})
+    sessionLocks.set(sessionId, tail)
+    tail.finally(() => {
+      if (sessionLocks.get(sessionId) === tail) sessionLocks.delete(sessionId)
+    })
+    return result
   }
 
   function serializeProject(projectKey, task) {
@@ -316,12 +363,30 @@ export async function apply(ctx) {
     return result
   }
 
-  async function writePaths(projectKey, paths) {
-    if (paths.length === 0) {
-      await folders.delete(projectKey)
+  async function writeSelection(project, paths, primary) {
+    const override = primary === project.workspacePath ? undefined : primary
+    if (paths.length === 0 && override === undefined) {
+      await folders.delete(project.key)
     } else {
-      await folders.put(projectKey, makeRecord(paths))
+      await folders.put(project.key, makeRecord(paths, override))
     }
+  }
+
+  async function resolveRequestedPrimary(input, project) {
+    if (input === undefined) return primaryOf(project)
+    if (typeof input !== 'string' || input.trim().length === 0) {
+      throw new FolderError('bad_request', 'primary must be a non-empty folder string.', 400)
+    }
+    if (project.workspaceId === null) {
+      throw new FolderError('bad_request', 'primary can only be changed for a workspace.', 400)
+    }
+    const current = primaryOf(project)
+    if (input === current) return current
+    const resolved = await resolveExistingFolder(input, current)
+    if (isFilesystemRoot(resolved)) {
+      throw new FolderError('folder_is_root', 'A filesystem root cannot be used as the primary folder.', 400)
+    }
+    return resolved
   }
 
   async function resolveExistingFolder(input, primary) {
@@ -380,22 +445,24 @@ export async function apply(ctx) {
 
   async function stateFor(project, sessionId) {
     const paths = pathsOf(project.key)
+    const primary = primaryOf(project)
     const folderStates = await Promise.all(paths.map(async folder => ({
       path: folder,
       name: folderDisplayName(folder),
       available: await isUsableDirectory(folder),
     })))
+    const primaryAvailable = await isUsableDirectory(primary)
     const live = sessionId === undefined ? undefined : ctx.agents.get(sessionId)
     const workingDirectory = live === undefined
-      ? project.primary
-      : (ctx.get('workingDirectory')?.get(live.session) ?? project.primary)
+      ? primary
+      : workingDirectoryOf(live, project)
     let activeGrants
     if (sessionId !== undefined) {
       activeGrants = activeGrantsOf(sessionId)
     } else {
       const known = new Set()
       for (const [id, registered] of grants) {
-        if (projectKeys.get(id) !== project.key) continue
+        if (boundProjects.get(id)?.key !== project.key) continue
         for (const folder of registered.keys()) known.add(folder)
       }
       activeGrants = [...known]
@@ -404,7 +471,9 @@ export async function apply(ctx) {
       projectKey: project.key,
       workspaceId: project.workspaceId,
       workspaceTitle: project.workspaceTitle,
-      primary: project.primary,
+      workspacePath: project.workspacePath,
+      primary,
+      primaryAvailable,
       workingDirectory,
       folders: folderStates,
       canManage: true,
@@ -456,10 +525,11 @@ export async function apply(ctx) {
       const { project, sessionId } = await resolveRequestTarget(body)
 
       if (body.action === 'preview') {
-        const resolved = await resolveExistingFolder(body.path, project.primary)
+        const primary = await resolveRequestedPrimary(body.primary, project)
+        const resolved = await resolveExistingFolder(body.path, primary)
         // Reuse the same primary/root validation as an actual add without
         // persisting anything or checking against a draft the client owns.
-        addStoredPath([], resolved, project.primary)
+        addStoredPath([], resolved, primary)
         sendJson(res, 200, {
           ok: true,
           folder: { path: resolved, name: folderDisplayName(resolved), available: true },
@@ -470,23 +540,27 @@ export async function apply(ctx) {
       const state = await serializeProject(project.key, async () => {
         const current = pathsOf(project.key)
         let next
+        let nextPrimary = primaryOf(project)
         if (body.action === 'add') {
-          const resolved = await resolveExistingFolder(body.path, project.primary)
-          next = addStoredPath(current, resolved, project.primary)
+          const resolved = await resolveExistingFolder(body.path, nextPrimary)
+          next = addStoredPath(current, resolved, nextPrimary)
         } else if (body.action === 'remove') {
-          const target = await matchStoredFolder(current, body.path, project.primary)
+          const target = await matchStoredFolder(current, body.path, nextPrimary)
           next = removeStoredPath(current, target)
         } else {
-          // A draft editor commits its whole visible set at once. Revalidate
-          // every path and publish one canonical array in a single write.
+          // A draft editor commits its whole visible source set at once.
+          // Revalidate every path and the primary, then publish one record in
+          // a single durable write. Omitting primary keeps the current value
+          // for older clients.
+          nextPrimary = await resolveRequestedPrimary(body.primary, project)
           let candidate = []
           for (const raw of body.paths) {
-            const resolved = await resolveExistingFolder(raw, project.primary)
-            candidate = addStoredPath(candidate, resolved, project.primary)
+            const resolved = await resolveExistingFolder(raw, nextPrimary)
+            candidate = addStoredPath(candidate, resolved, nextPrimary)
           }
           next = candidate
         }
-        await writePaths(project.key, next)
+        await writeSelection(project, next, nextPrimary)
         await syncProject(project.key)
         return stateFor(project, sessionId)
       })
@@ -507,6 +581,59 @@ export async function apply(ctx) {
     handler: handleRequest,
   }), 'workspace-folders: owner-only HTTP API')
 
+  function isTopLevelSession(agent) {
+    const header = agent.session.header
+    return header !== undefined
+      && header.origin === undefined
+      && (header.delegationDepth ?? 0) === 0
+  }
+
+  function isBlankSession(agent) {
+    try {
+      const boundary = ctx.agents.turnBoundaryOf?.(agent.session)
+      return boundary !== undefined
+        && boundary.openTurnStartSeq === null
+        && boundary.lastTurn === 0
+    } catch {
+      return false
+    }
+  }
+
+  // DSH "New chat" can reuse an existing blank Session. Blank means the Host's
+  // own turn-boundary state (no turn/start), so a top-level blank has no
+  // conversation content and follows the workspace primary on creation,
+  // resume/reuse, and a primary change. Non-blank sessions and their worktrees
+  // are never moved. The immutable header still identifies the workspace.
+  async function applyPrimaryToAgent(agent, project) {
+    if (project.workspaceId === null || !isTopLevelSession(agent) || !isBlankSession(agent)) return false
+    if (!isLiveAgent(agent)) return false
+    const primary = primaryOf(project)
+    const workingDirectory = ctx.get('workingDirectory')
+    if (workingDirectory === undefined || typeof workingDirectory.set !== 'function') return false
+    const current = workingDirectory.get(agent.session) ?? agent.session.header?.cwd
+    if (typeof current !== 'string') return false
+    const currentDirectory = await canonicalDirectory(current)
+    if (!isLiveAgent(agent)) return false
+    if (currentDirectory === primary) return false
+    // DSH Forge may enter a worktree before the first turn while the Session is
+    // still blank. Only directories that are this project's workspace directory
+    // or attached sources follow primary; a worktree path outside that set must
+    // keep its cwd. This also preserves the previous primary across a switch
+    // because it stays attached as a source.
+    const allowed = new Set(sourcePathsOf(project))
+    allowed.add(project.workspacePath)
+    if (!allowed.has(currentDirectory)) return false
+    if (!await isUsableDirectory(primary)) return false
+    if (!isLiveAgent(agent)) return false
+    try {
+      await workingDirectory.set(agent, primary)
+      return true
+    } catch (error) {
+      logWarn(ctx, `failed to apply the primary folder to ${agent.session.id}`, error)
+      return false
+    }
+  }
+
   ctx.systemPrompt.context({
     name: CONTEXT_NAME,
     order: ctx.systemPrompt.getContextOrder('SANDBOX_POLICY') - 1,
@@ -514,34 +641,67 @@ export async function apply(ctx) {
     interpolate: false,
     text: ({ agent }) => {
       if (agent === undefined) return ''
-      const projectKey = projectKeys.get(agent.session.id)
-      if (projectKey === undefined) return ''
-      const paths = pathsOf(projectKey)
-      if (paths.length === 0) return ''
-      const workingDirectory = ctx.get('workingDirectory')?.get(agent.session) ?? projectKey
-      return renderFolderContext(paths, workingDirectory)
+      const project = boundProjects.get(agent.session.id)
+      if (project === undefined) return ''
+      const paths = pathsOf(project.key)
+      const primary = primaryOf(project)
+      if (paths.length === 0 && primary === project.workspacePath) return ''
+      return renderFolderContext(primary, paths, workingDirectoryOf(agent, project))
     },
   })
 
   ctx.on('agent/created', async ({ agent }) => {
+    const sessionId = agent.session.id
     try {
-      const project = await projectForAgent(agent)
-      if (project !== undefined) await applyGrantsToAgent(agent, project)
+      await serializeSession(sessionId, async () => {
+        if (!isLiveAgent(agent)) return
+        const project = await projectForAgent(agent)
+        if (project !== undefined) {
+          await applyPrimaryToAgent(agent, project)
+          await applyGrantsToAgent(agent, project)
+        }
+      })
     } catch (error) {
-      logWarn(ctx, `failed to initialize ${agent.session.id}`, error)
+      logWarn(ctx, `failed to initialize ${sessionId}`, error)
     }
   })
 
-  ctx.on('agent/disposed', ({ agent }) => {
-    releaseAgent(agent.session.id)
+  // A Host move (worktree enter/exit, recovery, or another plugin's change)
+  // changes which source is implicit as the session root. Recompute the
+  // remaining grants queued behind any in-flight session initialization.
+  ctx.on('session/event', (session, event) => {
+    if (event?.type !== 'workspace-root/change') return
+    const agent = ctx.agents.get(session.id)
+    const project = boundProjects.get(session.id)
+    if (agent === undefined || project === undefined) return
+    void serializeSession(session.id, async () => {
+      if (!isLiveAgent(agent)) return
+      const current = await projectForAgent(agent)
+      if (current?.key !== project.key) return
+      await applyGrantsToAgent(agent, current)
+    }).catch(error => {
+      logWarn(ctx, `failed to resynchronize ${session.id} after a directory change`, error)
+    })
+  })
+
+  ctx.on('agent/disposed', async ({ agent }) => {
+    disposedAgents.add(agent)
+    await serializeSession(agent.session.id, () => releaseAgent(agent.session.id))
   })
 
   for (const agent of ctx.agents.list()) {
+    const sessionId = agent.session.id
     try {
-      const project = await projectForAgent(agent)
-      if (project !== undefined) await applyGrantsToAgent(agent, project)
+      await serializeSession(sessionId, async () => {
+        if (!isLiveAgent(agent)) return
+        const project = await projectForAgent(agent)
+        if (project !== undefined) {
+          await applyPrimaryToAgent(agent, project)
+          await applyGrantsToAgent(agent, project)
+        }
+      })
     } catch (error) {
-      logWarn(ctx, `failed to initialize existing session ${agent.session.id}`, error)
+      logWarn(ctx, `failed to initialize existing session ${sessionId}`, error)
     }
   }
 }

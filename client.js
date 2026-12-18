@@ -33,6 +33,9 @@ window.__ModuleLoader__.load({
       'dialog.close': 'Close dialog',
       'dialog.section': 'Source folders',
       'primary': 'Primary',
+      'dialog.primaryHint': 'New sessions start in the primary folder.',
+      'dialog.makePrimary': 'Make primary',
+      'dialog.makePrimaryLabel': 'Make {name} ({path}) the primary folder',
       'dialog.loading': 'Loading folders…',
       'dialog.loadError': 'Could not load this workspace’s folders.',
       'dialog.retry': 'Retry',
@@ -49,6 +52,7 @@ window.__ModuleLoader__.load({
       'dialog.savingStatus': 'Saving workspace folders…',
       'status.added': 'Added {name} to the list. Choose Save to apply.',
       'status.removed': 'Removed {name} from the list. Choose Save to apply.',
+      'status.primary': 'Set {name} as the primary folder. Choose Save to apply.',
       'status.saved': 'Workspace folders saved.',
       'error.bad_request': 'Check the folder path and try again.',
       'error.folder_duplicate': 'This folder is already on the list.',
@@ -71,6 +75,9 @@ window.__ModuleLoader__.load({
       'dialog.close': '关闭对话框',
       'dialog.section': '源文件夹',
       'primary': '主文件夹',
+      'dialog.primaryHint': '新会话从主文件夹开始。',
+      'dialog.makePrimary': '设为主文件夹',
+      'dialog.makePrimaryLabel': '将 {name}（{path}）设为主文件夹',
       'dialog.loading': '正在加载文件夹…',
       'dialog.loadError': '无法加载此工作区的文件夹。',
       'dialog.retry': '重试',
@@ -87,6 +94,7 @@ window.__ModuleLoader__.load({
       'dialog.savingStatus': '正在保存工作区文件夹…',
       'status.added': '已将 {name} 加入列表。点击“保存”后生效。',
       'status.removed': '已将 {name} 从列表移除。点击“保存”后生效。',
+      'status.primary': '已将 {name} 设为主文件夹。点击“保存”后生效。',
       'status.saved': '工作区文件夹已保存。',
       'error.bad_request': '请检查文件夹路径后重试。',
       'error.folder_duplicate': '该文件夹已经在列表中。',
@@ -118,7 +126,9 @@ window.__ModuleLoader__.load({
       '.wsf-editor-title { margin: 0; color: var(--dsw-alias-label-primary); font-size: 16px; font-weight: 500; line-height: 24px; }',
       '.wsf-editor-subtitle { margin: 4px 0 0; overflow: hidden; color: var(--dsw-alias-label-secondary); font-size: 13px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }',
       '.wsf-editor-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 24px 4px; }',
-      '.wsf-editor-section-title { margin: 0 0 8px; color: var(--dsw-alias-label-secondary); font-size: 13px; font-weight: 500; line-height: 20px; }',
+      '.wsf-editor-section-head { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin: 0 0 8px; }',
+      '.wsf-editor-section-title { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 13px; font-weight: 500; line-height: 20px; }',
+      '.wsf-editor-section-hint { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }',
       '.wsf-editor-list { overflow: hidden; margin: 0; border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md, 12px); background: var(--dsw-alias-bg-layer-1); list-style: none; padding: 0; }',
       '.wsf-editor-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 52px; padding: 7px 10px 7px 12px; }',
       '.wsf-editor-row + .wsf-editor-row { border-top: 1px solid var(--dsw-alias-border-l1); }',
@@ -134,6 +144,7 @@ window.__ModuleLoader__.load({
       '.wsf-editor-add-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; border: 0; border-top: 1px solid var(--dsw-alias-border-l1); padding: 8px 12px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 20px; text-align: left; cursor: pointer; }',
       '.wsf-editor-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 4px 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; font-weight: 500; line-height: 22px; cursor: pointer; white-space: nowrap; }',
       '.wsf-editor-primary-btn { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }',
+      '.wsf-editor-make-primary { min-height: 28px; padding: 2px 8px; font-size: 12px; }',
       '.wsf-editor-btn:disabled, .wsf-editor-icon-btn:disabled, .wsf-editor-add-row:disabled { cursor: default; opacity: .45; }',
       '.wsf-editor-alert { margin: 8px 0 0; padding: 6px 10px; border: 1px solid var(--dsw-alias-state-error-primary); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-state-error-primary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }',
       '.wsf-editor-body > .wsf-editor-alert { margin-top: 10px; }',
@@ -295,6 +306,8 @@ window.__ModuleLoader__.load({
     function WorkspaceFoldersEditorDialog({ request, t, pickDirectory, onClose, onSaved }) {
       const [state, setState] = useState(null)
       const [draftFolders, setDraftFolders] = useState([])
+      const [draftPrimary, setDraftPrimary] = useState('')
+      const [draftPrimaryAvailable, setDraftPrimaryAvailable] = useState(true)
       const [loading, setLoading] = useState(true)
       const [loadError, setLoadError] = useState(null)
       const [reloadNonce, setReloadNonce] = useState(0)
@@ -322,6 +335,8 @@ window.__ModuleLoader__.load({
         const controller = new AbortController()
         setState(null)
         setDraftFolders([])
+        setDraftPrimary('')
+        setDraftPrimaryAvailable(true)
         setLoading(true)
         setLoadError(null)
         setAddError(null)
@@ -333,6 +348,8 @@ window.__ModuleLoader__.load({
         ).then(body => {
           if (controller.signal.aborted) return
           setState(body.state)
+          setDraftPrimary(body.state.primary)
+          setDraftPrimaryAvailable(body.state.primaryAvailable !== false)
           setDraftFolders(body.state.folders.map(folder => ({
             path: folder.path,
             name: folder.name || basename(folder.path),
@@ -416,7 +433,8 @@ window.__ModuleLoader__.load({
 
       const serverPaths = state === null ? [] : state.folders.map(folder => folder.path)
       const dirty = state !== null && (
-        serverPaths.length !== draftFolders.length
+        draftPrimary !== state.primary
+        || serverPaths.length !== draftFolders.length
         || draftFolders.some((folder, index) => folder.path !== serverPaths[index])
       )
       const title = state?.workspaceTitle || request.displayTitle || basename(request.path)
@@ -427,16 +445,22 @@ window.__ModuleLoader__.load({
         setAddError(null)
         setSaveError(null)
         try {
-          const picked = await pickDirectory()
+          let picked
+          try {
+            picked = await pickDirectory()
+          } catch {
+            throw makeError('picker_failed')
+          }
           if (typeof picked !== 'string' || picked.length === 0) return
           const body = await fetchJson('/api/workspace-folders', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { accept: 'application/json', 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'preview', workspaceId: request.workspaceId, path: picked }),
+            body: JSON.stringify({ action: 'preview', workspaceId: request.workspaceId, path: picked, primary: draftPrimary }),
           })
           if (!mountedRef.current) return
           const folder = body.folder
+          if (folder.path === draftPrimary) throw makeError('folder_is_primary')
           if (draftFolders.some(item => item.path === folder.path)) {
             throw makeError('folder_duplicate')
           }
@@ -448,7 +472,7 @@ window.__ModuleLoader__.load({
           setDraftFolders(current => [...current, next])
           announce(t('status.added', { name: next.name }))
         } catch (error) {
-          if (mountedRef.current) setAddError(error?.code ?? 'picker_failed')
+          if (mountedRef.current) setAddError(error?.code ?? 'unknown')
         } finally {
           if (mountedRef.current) {
             setValidating(false)
@@ -467,6 +491,29 @@ window.__ModuleLoader__.load({
         focusAddSoon()
       }
 
+      function makePrimary(folder) {
+        if (busy || folder.path === draftPrimary || !folder.available) return
+        const previousPrimary = draftPrimary
+        const previousAvailable = draftPrimaryAvailable
+        setDraftFolders(current => {
+          const index = current.findIndex(item => item.path === folder.path)
+          const next = current.filter(item => item.path !== folder.path)
+          const insertAt = index < 0 ? next.length : Math.min(index, next.length)
+          next.splice(insertAt, 0, {
+            path: previousPrimary,
+            name: basename(previousPrimary),
+            available: previousAvailable,
+          })
+          return next
+        })
+        setDraftPrimary(folder.path)
+        setDraftPrimaryAvailable(folder.available !== false)
+        setAddError(null)
+        setSaveError(null)
+        announce(t('status.primary', { name: folder.name || basename(folder.path) }))
+        focusAddSoon()
+      }
+
       async function save() {
         if (busy || !dirty) return
         setSaving(true)
@@ -480,6 +527,7 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({
               action: 'replace',
               workspaceId: request.workspaceId,
+              primary: draftPrimary,
               paths: draftFolders.map(folder => folder.path),
             }),
           })
@@ -535,15 +583,26 @@ window.__ModuleLoader__.load({
                   onClick: () => setReloadNonce(value => value + 1),
                 }, t('dialog.retry')))
               : state !== null && h(React.Fragment, null,
-                h('h3', { className: 'wsf-editor-section-title' }, t('dialog.section')),
+                h('div', { className: 'wsf-editor-section-head' },
+                  h('h3', { className: 'wsf-editor-section-title' }, t('dialog.section')),
+                  h('p', { className: 'wsf-editor-section-hint' }, t('dialog.primaryHint'))),
                 h('ul', { className: 'wsf-editor-list' },
-                  h('li', { className: 'wsf-editor-row' },
+                  h('li', { className: `wsf-editor-row ${draftPrimaryAvailable === false ? 'wsf-editor-row-warn' : ''}` },
                     h('span', { className: 'wsf-editor-icon', 'aria-hidden': true }, h(FolderGlyph)),
                     h('span', { className: 'wsf-editor-text' },
                       h('span', { className: 'wsf-editor-name-line' },
-                        h('span', { className: 'wsf-editor-name' }, basename(state.primary)),
-                        h('span', { className: 'wsf-editor-badge' }, t('primary'))),
-                      h('span', { className: 'wsf-editor-path', title: state.primary }, state.primary))),
+                        h('span', { className: 'wsf-editor-name' }, basename(draftPrimary)),
+                        h('span', { className: 'wsf-editor-badge' }, t('primary')),
+                        draftPrimaryAvailable === false && h('span', {
+                          className: 'wsf-editor-badge wsf-editor-badge-warn',
+                          title: t('dialog.unavailableTitle'),
+                        }, t('dialog.unavailable'))),
+                      h('span', {
+                        className: 'wsf-editor-path',
+                        title: draftPrimaryAvailable === false
+                          ? `${draftPrimary}\n${t('dialog.unavailableTitle')}`
+                          : draftPrimary,
+                      }, draftPrimary))),
                   ...draftFolders.map(folder => h('li', {
                     key: folder.path,
                     className: `wsf-editor-row ${folder.available ? '' : 'wsf-editor-row-warn'}`,
@@ -560,6 +619,16 @@ window.__ModuleLoader__.load({
                       className: 'wsf-editor-path',
                       title: folder.available ? folder.path : `${folder.path}\n${t('dialog.unavailableTitle')}`,
                     }, folder.path)),
+                  h('button', {
+                    type: 'button',
+                    className: 'wsf-editor-btn wsf-editor-make-primary',
+                    'aria-label': t('dialog.makePrimaryLabel', { name: folder.name || basename(folder.path), path: folder.path }),
+                    title: folder.available
+                      ? t('dialog.makePrimaryLabel', { name: folder.name || basename(folder.path), path: folder.path })
+                      : t('dialog.unavailableTitle'),
+                    disabled: busy || !folder.available,
+                    onClick: () => makePrimary(folder),
+                  }, t('dialog.makePrimary')),
                   h('button', {
                     type: 'button',
                     className: 'wsf-editor-icon-btn',
