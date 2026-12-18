@@ -23,17 +23,25 @@
 
 当前支持的 DSH 版本：**0.3.0-rc.3**（`engines.dsh: ^0.3.0-rc.3`）。Node.js 22+ 用于跑测试。
 
+**从 GitHub 直接安装（推荐，v0.1.1 起）**：在 DSH 的 **Plugins → Add plugin → 安装第三方插件 → Git 仓库** 中输入：
+
+```text
+https://github.com/yuchengpersonal/dsh-workspace-folders.git
+```
+
+仓库根目录就是 DSH bundle 包（`package.json` 声明了 `dsh.bundle`），所以直接填仓库 URL 即可，无需再指定 `plugin/` 子目录。
+
+**本地克隆安装**：
+
 ```sh
 git clone https://github.com/yuchengpersonal/dsh-workspace-folders.git
 cd dsh-workspace-folders
 ```
 
-然后在 DSH 中安装本地 bundle：
+- 打开 **Plugins → Add plugin**，选择克隆下来的仓库根目录（不是其子目录）；
+- 或者用 DSH Host 的 `plugin_manager` 工具：`install_bundle` target 指向 `/path/to/dsh-workspace-folders`。
 
-- 打开 **Plugins → Add plugin**，选择克隆下来的 `plugin/` 目录；
-- 或者用 DSH Host 的 `plugin_manager` 工具：`install_bundle` target 指向 `<repo-root>/plugin`。
-
-更完整的安装、使用与限制见 [plugin/README.md](plugin/README.md)。
+更完整的安装、使用与限制见 [docs/USAGE.md](docs/USAGE.md)。
 
 ### 使用
 
@@ -62,13 +70,12 @@ cd dsh-workspace-folders
 | DSH 扩展点、安全边界与限制 | [docs/02-dsh-analysis.md](docs/02-dsh-analysis.md) |
 | 设计、数据模型、HTTP API 与交互 | [docs/03-design.md](docs/03-design.md) |
 | 自动化测试、真实验证记录与已知限制 | [docs/04-verification.md](docs/04-verification.md) |
-| 插件使用说明 | [plugin/README.md](plugin/README.md) |
+| 插件使用说明 | [docs/USAGE.md](docs/USAGE.md) |
 | 贡献指南 | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## 开发
 
 ```sh
-cd plugin
 node --test tests/*.test.mjs
 ```
 

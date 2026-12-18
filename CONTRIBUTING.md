@@ -7,12 +7,11 @@ Thanks for taking a look at Workspace Folders.
 Requirements: Node.js 22 or newer, and DeepSeek Harness Desktop **0.3.0-rc.3** for manual testing.
 
 ```sh
-cd plugin
 node --test tests/*.test.mjs
 ```
 
-The plugin has no extra runtime dependencies. For a manual test, install this
-directory as a local DSH bundle (see [plugin/README.md](plugin/README.md)) and
+The plugin has no extra runtime dependencies. For a manual test, install the repository root
+as a local DSH bundle (see [docs/USAGE.md](docs/USAGE.md)) and
 open a workspace's **Manage folders** dialog from its `…` / context menu.
 
 ## Pull requests

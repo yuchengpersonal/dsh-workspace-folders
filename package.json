@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-workspace-folders",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Attach multiple folders to one DSH workspace, with shared per-project configuration and sandbox-aware access.",

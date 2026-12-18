@@ -8,7 +8,7 @@
 
 安装并启用后，管理工作区文件夹的入口在侧边栏的 **工作区** 一级，不在会话输入框上面：
 
-1. 在侧边栏找到目标工作区（例如 `yc_dsharness_plugin`），点击该行的 `…` 按钮或直接右键；
+1. 在侧边栏找到目标工作区（例如 `my-project`），点击该行的 `…` 按钮或直接右键；
 2. 菜单里选择 **管理文件夹 / Manage folders**（位于“重命名”和“在 Finder 中显示”之间）；
 3. **编辑工作区** 弹窗列出 **源文件夹**：
    - **主文件夹 / Primary** 行固定为当前 workspace 的主路径，显示名称和完整路径，不能移除；
@@ -51,20 +51,20 @@
 
 ## 安装
 
-这是本地 bundle。DSH 插件管理器中 **Plugins → Add plugin** 可选择本目录（`plugin/`）；或使用 Host 的 `plugin_manager` 工具：
+仓库根目录就是 DSH bundle 包（`package.json` 中声明了 `dsh.bundle`）。在 DSH 插件管理器中 **Plugins → Add plugin → Git 仓库** 填入 `https://github.com/yuchengpersonal/dsh-workspace-folders.git` 即可；也可以本地克隆后选择仓库根目录。使用 Host 的 `plugin_manager` 工具时：
 
 ```text
-install_bundle target = /path/to/dsh-workspace-folders/plugin
+install_bundle target = /path/to/dsh-workspace-folders
 ```
 
 安装后无需重启；在侧边栏任意工作区行上右键或点 `…` 即可看到 **管理文件夹**。配置在 DSH 重启后仍在。
 
 ## 验证
 
-在插件目录运行：
+在仓库根目录运行：
 
 ```sh
 node --test tests/*.test.mjs
 ```
 
-测试覆盖记录验证、workspaceId 的预览/整组替换、session 兼容 add/remove、重复/主目录/根目录/文件/不存在目录拒绝、非 owner 403、并发添加不丢失、新 Agent 继承、卸载/重载后 grants 重建、目录不可用时的状态，以及 Client 菜单/overlay 注册、双语字典和弹窗无障碍契约。完整报告见上级目录的 `docs/04-verification.md`。
+测试覆盖记录验证、workspaceId 的预览/整组替换、session 兼容 add/remove、重复/主目录/根目录/文件/不存在目录拒绝、非 owner 403、并发添加不丢失、新 Agent 继承、卸载/重载后 grants 重建、目录不可用时的状态，以及 Client 菜单/overlay 注册、双语字典和弹窗无障碍契约。完整报告见 [04-verification.md](04-verification.md)。

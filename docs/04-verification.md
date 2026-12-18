@@ -11,7 +11,7 @@
 
 ## 1. 自动化测试
 
-命令（在 `plugin/` 下执行）：
+命令（在仓库根目录执行）：
 
 ```sh
 node --check index.js
@@ -33,7 +33,7 @@ node --test tests/*.test.mjs
 本地链接插件位置：
 
 ```text
-/path/to/dsh-workspace-folders/plugin
+/path/to/dsh-workspace-folders
 ```
 
 UI 重做前后均用 `plugin_manager set_plugin include:workspace-folders enabled: true` 触发 profile recomposition，返回 `application: "applied"`。验证过的状态：
@@ -122,3 +122,9 @@ UI 重做前后均用 `plugin_manager set_plugin include:workspace-folders enabl
 - **真实重启整个 DSH 进程 / 跨 workspace GUI**：由自动化测试与插件重载覆盖；未关闭 App 重启。
 - **非临时目录写试验**：未为测试授予用户个人目录；权限来源由 DSH policy 上下文显示与自动化 `registerWritableRoot` 断言证明。
 - **旧 UI 截图**：早先带路径输入框/长说明的截图已删除；本文件只保留最终深色主题的编辑工作区截图。
+
+## 7. v0.1.1：GitHub 仓库根目录安装修复
+
+DSH 插件页的 **Git 仓库** 输入框会把填写的仓库当作插件包根目录读取。v0.1.0 的 `plugin/package.json` 在 `plugin/` 子目录，仓库根没有 `dsh.bundle` 声明，直接填仓库 URL 会报“这个包没有声明组合包，不能作为插件管理”。v0.1.1 将 DSH bundle 的所有包文件（`package.json`、`index.js`、`client.js`、以及 `lib/`、`locale/`、`tests/` 等）提升到仓库根目录；把该仓库 URL 或克隆后的仓库根目录交给插件管理器时，`dsh.bundle` 可被直接发现。
+
+调整后在本机以仓库根目录重新安装：`@local/dsh-workspace-folders@0.1.1`，插件启用并应用成功；9 项自动化测试全部通过。v0.1.0 的旧 layout 保留在历史上的 tag/release 中，不建议再从根 URL 安装该 tag。
