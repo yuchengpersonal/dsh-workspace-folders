@@ -25,11 +25,18 @@ window.__ModuleLoader__.load({
       'session_not_found',
       'workspace_not_found',
       'forbidden',
+      'workspace_exists',
+      'picker_busy',
     ])
 
     const en = {
       'menu.edit': 'Manage folders',
       'dialog.title': 'Edit workspace',
+      'dialog.addWorkspaceTitle': 'Add workspace',
+      'dialog.create': 'Create',
+      'dialog.creating': 'Creating…',
+      'dialog.creatingStatus': 'Creating this workspace…',
+      'dialog.pickFoldersTitle': 'Select workspace folders',
       'dialog.close': 'Close dialog',
       'dialog.section': 'Source folders',
       'primary': 'Primary',
@@ -53,7 +60,12 @@ window.__ModuleLoader__.load({
       'status.added': 'Added {name} to the list. Choose Save to apply.',
       'status.removed': 'Removed {name} from the list. Choose Save to apply.',
       'status.primary': 'Set {name} as the primary folder. Choose Save to apply.',
+      'status.addedCreate': 'Added {name} to the list. Choose Create to apply.',
+      'status.addedManyCreate': 'Added {count} folders to the list. Choose Create to apply.',
+      'status.removedCreate': 'Removed {name} from the list. Choose Create to apply.',
+      'status.primaryCreate': 'Set {name} as the primary folder. Choose Create to apply.',
       'status.saved': 'Workspace folders saved.',
+      'status.created': 'Workspace created.',
       'error.bad_request': 'Check the folder path and try again.',
       'error.folder_duplicate': 'This folder is already on the list.',
       'error.folder_is_primary': 'The primary working directory is already part of the workspace.',
@@ -64,6 +76,8 @@ window.__ModuleLoader__.load({
       'error.session_not_found': 'This session has no workspace folder set.',
       'error.workspace_not_found': 'This workspace no longer exists.',
       'error.forbidden': 'Only the local workspace owner can change folders.',
+      'error.workspace_exists': 'This folder is already a workspace. Change the primary folder, or open the existing workspace.',
+      'error.picker_busy': 'A folder chooser is already open. Finish or cancel it, then try again.',
       'error.picker_failed': 'The folder chooser could not be opened. Try again.',
       'error.network': 'Could not reach the workspace folder service.',
       'error.unknown': 'The folder could not be changed. Check the path and try again.',
@@ -72,6 +86,11 @@ window.__ModuleLoader__.load({
     const zh = {
       'menu.edit': '管理文件夹',
       'dialog.title': '编辑工作区',
+      'dialog.addWorkspaceTitle': '添加工作区',
+      'dialog.create': '创建',
+      'dialog.creating': '正在创建…',
+      'dialog.creatingStatus': '正在创建此工作区…',
+      'dialog.pickFoldersTitle': '选择工作区文件夹',
       'dialog.close': '关闭对话框',
       'dialog.section': '源文件夹',
       'primary': '主文件夹',
@@ -95,7 +114,12 @@ window.__ModuleLoader__.load({
       'status.added': '已将 {name} 加入列表。点击“保存”后生效。',
       'status.removed': '已将 {name} 从列表移除。点击“保存”后生效。',
       'status.primary': '已将 {name} 设为主文件夹。点击“保存”后生效。',
+      'status.addedCreate': '已将 {name} 加入列表。点击“创建”后生效。',
+      'status.addedManyCreate': '已将 {count} 个文件夹加入列表。点击“创建”后生效。',
+      'status.removedCreate': '已将 {name} 从列表移除。点击“创建”后生效。',
+      'status.primaryCreate': '已将 {name} 设为主文件夹。点击“创建”后生效。',
       'status.saved': '工作区文件夹已保存。',
+      'status.created': '工作区已创建。',
       'error.bad_request': '请检查文件夹路径后重试。',
       'error.folder_duplicate': '该文件夹已经在列表中。',
       'error.folder_is_primary': '主工作目录已经属于此工作区。',
@@ -106,6 +130,8 @@ window.__ModuleLoader__.load({
       'error.session_not_found': '此会话没有可用的工作区文件夹设置。',
       'error.workspace_not_found': '此工作区已不存在。',
       'error.forbidden': '只有本地工作区所有者可以更改文件夹。',
+      'error.workspace_exists': '该文件夹已经是工作区。请更换主文件夹，或直接打开已有工作区。',
+      'error.picker_busy': '文件夹选择器已经在打开，请先完成或取消当前选择。',
       'error.picker_failed': '无法打开文件夹选择器，请重试。',
       'error.network': '无法连接工作区文件夹服务。',
       'error.unknown': '无法更改文件夹，请检查路径后重试。',
@@ -287,7 +313,7 @@ window.__ModuleLoader__.load({
     }
 
     function WorkspaceFoldersEditorOverlay(props) {
-      const { store, t, pickDirectory, notify } = props
+      const { store, t, pickDirectory, pickFolders, notify, createWorkspace } = props
       const request = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
       if (request === null) return null
       return h(WorkspaceFoldersEditorDialog, {
@@ -295,20 +321,44 @@ window.__ModuleLoader__.load({
         request,
         t,
         pickDirectory,
-        onClose: () => { store.close(request.key) },
-        onSaved: () => {
+        pickFolders,
+        createWorkspace,
+        onClose: () => {
           store.close(request.key)
-          notify(t('status.saved'), true)
+          if (request.mode === 'create') request.onCancel?.()
+        },
+        onSaved: (message, pickedPrimary) => {
+          store.close(request.key)
+          if (request.mode === 'create' && typeof pickedPrimary === 'string') request.onPicked?.(pickedPrimary)
+          notify(message ?? t('status.saved'), true)
         },
       })
     }
 
-    function WorkspaceFoldersEditorDialog({ request, t, pickDirectory, onClose, onSaved }) {
-      const [state, setState] = useState(null)
-      const [draftFolders, setDraftFolders] = useState([])
-      const [draftPrimary, setDraftPrimary] = useState('')
-      const [draftPrimaryAvailable, setDraftPrimaryAvailable] = useState(true)
-      const [loading, setLoading] = useState(true)
+    function WorkspaceFoldersEditorDialog({ request, t, pickDirectory, pickFolders, createWorkspace, onClose, onSaved }) {
+      const creating = request.mode === 'create'
+      const initialFolders = creating
+        ? request.folders.map(folder => ({
+          path: folder.path,
+          name: folder.name || basename(folder.path),
+          available: folder.available !== false,
+        }))
+        : []
+      const [state, setState] = useState(() => creating ? {
+        workspaceId: null,
+        workspaceTitle: null,
+        workspacePath: request.primary,
+        primary: request.primary,
+        primaryAvailable: request.primaryAvailable !== false,
+        workingDirectory: request.primary,
+        folders: initialFolders,
+        canManage: true,
+        activeGrants: [],
+      } : null)
+      const [draftFolders, setDraftFolders] = useState(() => initialFolders)
+      const [draftPrimary, setDraftPrimary] = useState(() => creating ? request.primary : '')
+      const [draftPrimaryAvailable, setDraftPrimaryAvailable] = useState(() => creating ? request.primaryAvailable !== false : true)
+      const [loading, setLoading] = useState(!creating)
       const [loadError, setLoadError] = useState(null)
       const [reloadNonce, setReloadNonce] = useState(0)
       const [validating, setValidating] = useState(false)
@@ -321,6 +371,7 @@ window.__ModuleLoader__.load({
       const previousFocusRef = useRef(null)
       const statusSequence = useRef(0)
       const mountedRef = useRef(true)
+      const createdWorkspaceRef = useRef(null)
       const titleId = useId()
       const hintId = useId()
 
@@ -332,16 +383,17 @@ window.__ModuleLoader__.load({
       }, [])
 
       useEffect(() => {
+        if (request.mode === 'create') return
+        setLoadError(null)
+        setAddError(null)
+        setSaveError(null)
+        setStatus({ sequence: 0, text: '' })
         const controller = new AbortController()
         setState(null)
         setDraftFolders([])
         setDraftPrimary('')
         setDraftPrimaryAvailable(true)
         setLoading(true)
-        setLoadError(null)
-        setAddError(null)
-        setSaveError(null)
-        setStatus({ sequence: 0, text: '' })
         fetchJson(
           `/api/workspace-folders?workspaceId=${encodeURIComponent(request.workspaceId)}`,
           { credentials: 'same-origin', headers: { accept: 'application/json' }, signal: controller.signal },
@@ -362,7 +414,7 @@ window.__ModuleLoader__.load({
           setLoading(false)
         })
         return () => controller.abort()
-      }, [request.workspaceId, reloadNonce])
+      }, [request.mode, request.workspaceId, reloadNonce])
 
       const announce = useCallback(text => {
         statusSequence.current += 1
@@ -433,11 +485,12 @@ window.__ModuleLoader__.load({
 
       const serverPaths = state === null ? [] : state.folders.map(folder => folder.path)
       const dirty = state !== null && (
-        draftPrimary !== state.primary
+        creating
+        || draftPrimary !== state.primary
         || serverPaths.length !== draftFolders.length
         || draftFolders.some((folder, index) => folder.path !== serverPaths[index])
       )
-      const title = state?.workspaceTitle || request.displayTitle || basename(request.path)
+      const title = creating ? '' : (state?.workspaceTitle || request.displayTitle || basename(request.path))
 
       async function addFolder() {
         if (busy) return
@@ -445,6 +498,31 @@ window.__ModuleLoader__.load({
         setAddError(null)
         setSaveError(null)
         try {
+          if (creating) {
+            const picked = await pickFolders()
+            if (!Array.isArray(picked) || picked.length === 0) return
+            const additions = []
+            for (const candidate of picked) {
+              const folderPath = typeof candidate === 'string' ? candidate : candidate?.path
+              if (typeof folderPath !== 'string' || folderPath.length === 0) continue
+              if (folderPath === draftPrimary) throw makeError('folder_is_primary')
+              if (draftFolders.some(item => item.path === folderPath)
+                || additions.some(item => item.path === folderPath)) {
+                throw makeError('folder_duplicate')
+              }
+              additions.push({
+                path: folderPath,
+                name: (typeof candidate === 'object' && candidate?.name) || basename(folderPath),
+                available: typeof candidate === 'object' ? candidate?.available !== false : true,
+              })
+            }
+            if (additions.length === 0) return
+            setDraftFolders(current => [...current, ...additions])
+            announce(additions.length === 1
+              ? t('status.addedCreate', { name: additions[0].name })
+              : t('status.addedManyCreate', { count: additions.length }))
+            return
+          }
           let picked
           try {
             picked = await pickDirectory()
@@ -487,7 +565,7 @@ window.__ModuleLoader__.load({
         setDraftFolders(current => current.filter(item => item.path !== folder.path))
         setSaveError(null)
         setAddError(null)
-        announce(t('status.removed', { name }))
+        announce(t(creating ? 'status.removedCreate' : 'status.removed', { name }))
         focusAddSoon()
       }
 
@@ -510,7 +588,7 @@ window.__ModuleLoader__.load({
         setDraftPrimaryAvailable(folder.available !== false)
         setAddError(null)
         setSaveError(null)
-        announce(t('status.primary', { name: folder.name || basename(folder.path) }))
+        announce(t(creating ? 'status.primaryCreate' : 'status.primary', { name: folder.name || basename(folder.path) }))
         focusAddSoon()
       }
 
@@ -520,6 +598,29 @@ window.__ModuleLoader__.load({
         setSaveError(null)
         setStatus({ sequence: statusSequence.current, text: '' })
         try {
+          if (creating) {
+            const previous = createdWorkspaceRef.current
+            const workspaceId = previous !== null && previous.path === draftPrimary
+              ? previous.workspaceId
+              : await createWorkspace(draftPrimary, previous?.workspaceId)
+            if (previous === null || previous.path !== draftPrimary) {
+              createdWorkspaceRef.current = { workspaceId, path: draftPrimary }
+            }
+            await fetchJson('/api/workspace-folders', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { accept: 'application/json', 'content-type': 'application/json' },
+              body: JSON.stringify({
+                action: 'replace',
+                workspaceId,
+                primary: draftPrimary,
+                paths: draftFolders.map(folder => folder.path),
+              }),
+            })
+            if (!mountedRef.current) return
+            onSaved(t('status.created'), draftPrimary)
+            return
+          }
           await fetchJson('/api/workspace-folders', {
             method: 'POST',
             credentials: 'same-origin',
@@ -560,7 +661,7 @@ window.__ModuleLoader__.load({
         },
         h('div', { className: 'wsf-editor-header' },
           h('div', { className: 'wsf-editor-heading' },
-            h('h2', { id: titleId, className: 'wsf-editor-title' }, t('dialog.title')),
+            h('h2', { id: titleId, className: 'wsf-editor-title' }, creating ? t('dialog.addWorkspaceTitle') : t('dialog.title')),
             title.length > 0 && h('p', { className: 'wsf-editor-subtitle', title }, title)),
           h('button', {
             type: 'button',
@@ -655,7 +756,7 @@ window.__ModuleLoader__.load({
                   'aria-live': 'polite',
                   'aria-atomic': 'true',
                 }, saving
-                  ? t('dialog.savingStatus')
+                  ? (creating ? t('dialog.creatingStatus') : t('dialog.savingStatus'))
                   : validating
                     ? t('dialog.checking')
                     : status.text.length > 0
@@ -676,7 +777,66 @@ window.__ModuleLoader__.load({
               className: 'wsf-editor-btn wsf-editor-primary-btn',
               disabled: busy || !dirty,
               onClick: () => { void save() },
-            }, saving ? t('dialog.saving') : t('dialog.save'))))))
+            }, saving
+                ? (creating ? t('dialog.creating') : t('dialog.saving'))
+                : creating ? t('dialog.create') : t('dialog.save'))))))
+    }
+
+    function WorkspaceDirectoryFlow(props) {
+      const { open, t, onPicked, onCancel, onError, pickFolders, pickDirectory, openCreate } = props
+      const startedRef = useRef(false)
+      useEffect(() => {
+        if (!open) {
+          startedRef.current = false
+          return
+        }
+        if (startedRef.current) return
+        startedRef.current = true
+        let cancelled = false
+        const run = async () => {
+          let folders
+          try {
+            folders = await pickFolders()
+          } catch (error) {
+            if (cancelled) return
+            if (error?.code !== 'picker_unsupported') {
+              onError(errorText(t, error?.code ?? 'picker_failed'))
+              return
+            }
+            // Native hosts on other platforms still have the original
+            // single-folder dialogue. Keep Add workspace usable there instead
+            // of leaving the flow impossible to finish; macOS uses the
+            // multi-select panel above and reports a real failure directly.
+            try {
+              const picked = await pickDirectory()
+              if (cancelled) return
+              if (typeof picked === 'string' && picked.length > 0) onPicked(picked)
+              else onCancel()
+            } catch {
+              if (!cancelled) onError(errorText(t, 'picker_failed'))
+            }
+            return
+          }
+          if (cancelled) return
+          if (!Array.isArray(folders) || folders.length === 0) {
+            onCancel()
+            return
+          }
+          if (folders.length === 1) {
+            onPicked(folders[0].path)
+            return
+          }
+          openCreate({
+            primary: folders[0],
+            folders: folders.slice(1),
+            onPicked,
+            onCancel,
+          })
+        }
+        void run()
+        return () => { cancelled = true }
+      }, [open])
+      return null
     }
 
     return {
@@ -693,6 +853,39 @@ window.__ModuleLoader__.load({
           return () => style.remove()
         }, 'workspace-folders: styles')
 
+        const getWorkspaces = () => typeof ctx.get === 'function' ? ctx.get('workspaces') : undefined
+        async function pickFoldersForFlow() {
+          const body = await fetchJson('/api/workspace-folders/pick-folders', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json', 'content-type': 'application/json' },
+            body: JSON.stringify({ title: t('dialog.pickFoldersTitle') }),
+          })
+          return body.folders
+        }
+        async function createWorkspaceForFlow(pathValue, allowedExistingId) {
+          const workspaces = getWorkspaces()
+          if (workspaces === undefined) throw makeError('unknown')
+          const snapshot = workspaces.list?.getSnapshot?.()
+          const existing = snapshot?.items?.find(item => item.path === pathValue)
+          if (existing !== undefined && existing.workspaceId !== allowedExistingId) {
+            throw makeError('workspace_exists')
+          }
+          const workspace = await workspaces.create({ path: pathValue })
+          return workspace.workspaceId
+        }
+        function openCreateDraft({ primary, folders, onPicked, onCancel }) {
+          store.open({
+            mode: 'create',
+            path: primary.path,
+            primary: primary.path,
+            primaryAvailable: primary.available !== false,
+            folders,
+            onPicked,
+            onCancel,
+          })
+        }
+
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
           id: 'workspace-folders-editor',
@@ -702,8 +895,37 @@ window.__ModuleLoader__.load({
           ...props,
           store,
           pickDirectory: () => ctx.uiWorkspace.pickDirectory(),
+          pickFolders: pickFoldersForFlow,
+          createWorkspace: createWorkspaceForFlow,
           notify: (text, success) => { ctx.contextMenus.notify(text, success) },
         })))
+
+        // The native directory-picker backend advertises itself on the page.
+        // Only there do we replace its three directory-flow occupants with a
+        // multi-folder chooser. On the in-app browse backend the shipped flow
+        // remains untouched, so that environment keeps its working single picker.
+        if (globalThis.__DSH_DIRECTORY_PICKER_BACKEND__?.kind === 'native') {
+          const registerNativeFlow = () => [
+            'sidebar.workspaces.directoryFlow',
+            'workspace.picker.directoryFlow',
+            'conversation.hero.workspace.directoryFlow',
+          ].map(name => ctx.slots.inject(name, () => ctx.slots.register({
+            name,
+            priority: -100,
+            locale: NS,
+          }, props => h(WorkspaceDirectoryFlow, {
+            ...props,
+            pickFolders: pickFoldersForFlow,
+            pickDirectory: () => ctx.uiWorkspace.pickDirectory(),
+            openCreate: openCreateDraft,
+          }))))
+          const remoteAccess = typeof ctx.get === 'function' ? ctx.get('remoteAccess') : undefined
+          if (remoteAccess !== undefined && typeof remoteAccess.whenAccess === 'function') {
+            remoteAccess.whenAccess('directoryPicker/pick', registerNativeFlow)
+          } else {
+            registerNativeFlow()
+          }
+        }
 
         ctx.slots.inject('contextMenu.icon', () => ctx.slots.register({
           name: 'contextMenu.icon',

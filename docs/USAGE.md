@@ -19,6 +19,15 @@
 
 直接以 `sessionId` 调用早期 API 的兼容行为仍然保留，但新的工作区 UI 只用 `workspaceId`。
 
+## 添加工作区多选
+
+在侧边栏“工作区”标题旁点 **添加工作区**（`+` 图标）：macOS 原生目录面板支持一次多选文件夹。
+
+- 只选一个文件夹时沿用 DSH 原流程，直接创建/打开该 workspace。
+- 选多个文件夹时进入 **添加工作区** 草稿：先选中的文件夹默认是 primary；你可以 **设为主文件夹**、**添加文件夹**（会再次打开多选面板）或 `×` 移除，最后点 **创建**。保存时会先创建 workspace，再把其余目录作为附加 source folders 一次性写入；之后也可在 **管理文件夹** 中继续调整。
+- 若 primary 目录已经属于某个现有 workspace，会提示 `该文件夹已经是工作区。请更换主文件夹，或直接打开已有工作区。`，不会覆盖现有设置。
+- 多选原生目录面板目前只在 macOS 的原生选择器上启用；DSH 的内置浏览式目录选择器（browse 后端）保持原流程，其他原生平台在没有多选实现时会回退原生单选选择器。
+
 源文件夹是 **workspace 级** 的：同一 workspace 下的所有会话共享。primary 只作用于**尚未开始任何 turn 的顶层 blank 会话**（DSH New chat 会复用这种 blank，包括 `source='resume'`）；已经开始 turn 的当前会话、resume/fork 和 worktree 的 cwd 不会迁移，subagent/side/rewind 也不会跟随 primary。切换 primary 后，会话的额外可写根按“源文件夹 − 当前 cwd”重算。
 
 ## 实际语义

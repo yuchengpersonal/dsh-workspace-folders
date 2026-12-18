@@ -11,6 +11,7 @@
 - **工作区级多文件夹**：在 **编辑工作区 → 源文件夹** 中查看主文件夹和所有附加文件夹；
 - **Make primary**：在附加文件夹行点 **设为主文件夹**，保存后新 chat（含 DSH 复用的 blank 顶层会话）从新 primary 开始；已开始 turn 的会话不迁移，subagent 不迁移；旧 primary 自动成为附加文件夹；
 - **一步添加**：点击 **添加文件夹** 直接打开 DSH 的宿主目录选择器，选中后自动校验、规范化并加入草稿；不需要输入绝对路径；
+- **添加工作区也能多选**：侧边栏的添加工作区按钮（macOS 原生目录面板）可一次选择多个目录；选一个沿用原流程，选多个会进入“添加工作区”草稿，让你选主文件夹、增删文件夹并一次创建并绑定到同一个 workspace；
 - **草稿 + 保存**：添加、移除和 primary 切换都先修改本地草稿，只有点 **保存** 才以一次原子替换写入；
 - **沙箱感知**：在 `workspace-write` 下，Host 通过 `sandboxPolicy.registerWritableRoot` 为同项目 live Agent 注册额外可写根；`read-only` 仍只读；
 - **模型可见**：下一次模型请求会带上附加目录、完整路径和使用说明；`glob`/`grep` 搜附加目录时需要把该目录的绝对路径作为 `path` 传入；
@@ -48,11 +49,20 @@ cd dsh-workspace-folders
 2. 弹窗列出 **源文件夹**，用 **添加文件夹** / `×` 修改本地草稿；点附加行的 **设为主文件夹** 可切换 primary，最后点 **保存**；
 3. 关闭或取消会丢弃未保存的草稿；当前 primary 不能直接移除，切换后旧 primary 会留在附加列表中；primary 只作用于尚未开始 turn 的 blank 顶层会话（DSH“新会话”会复用这种 blank）。
 
+### 一次多选文件夹新建工作区
+
+- 点侧边栏“工作区”标题旁的 **添加工作区**：macOS 原生目录面板支持一次多选目录（`allowsMultipleSelection = true`）。
+- 只选一个目录：沿用 DSH 原行为，立即创建/打开该 workspace。
+- 选择多个目录：进入 **添加工作区** 草稿弹窗，第一个目录先作为 primary；你可以点 **设为主文件夹**、**添加文件夹**（再次多选）或 `×` 调整，最后点 **创建**。其余目录成为这个 workspace 的附加 source folders。
+- 若主文件夹已是一个现有 workspace，会显示明确错误，避免意外覆盖原 workspace 的文件夹设置；更换主文件夹再创建，或从侧边栏直接打开已有 workspace。
+- 该多选入口仅在 DSH 原生目录选择器（当前 macOS desktop 已实测）上接管“添加工作区”的目录流；browse 后端保持 DSH 原流程，其他原生平台回退到原来的单选选择器。
+
 ## 设计边界
 
 | 能力 | 当前实现 |
 |---|---|
 | 多个附加文件夹、工作区级共享、worktree 继承 | 支持 |
+| 添加工作区时一次多选目录 | macOS 原生目录面板支持；打开“添加工作区”草稿并可设置 primary |
 | 主目录 | 可在已附加源中切换 **Make primary**；新 chat 从 primary 开始，已有内容的会话/worktree 不迁移 |
 | 文件读写与 Bash | 新增可写根遵循同一个 sandbox policy |
 | `glob` / `grep` | 默认不合并多根；传附加目录的绝对 `path` |
@@ -82,7 +92,7 @@ node --test tests/*.test.mjs
 
 ## English overview
 
-Workspace Folders is an unofficial community plugin for DeepSeek Harness 0.3.0-rc.4. It adds a workspace-level folder manager: open the workspace's context menu, choose **Manage folders**, and edit **Source folders** in a Codex-style modal. **Add folder** opens the native directory chooser directly. Changes are kept as a local draft and committed atomically on **Save**. Any attached folder can be **Make primary**; new top-level sessions start there, while existing sessions and worktrees keep their current directory. All source folders are shared by the workspace and become writable under `workspace-write` through `sandboxPolicy.registerWritableRoot` (read-only stays read-only). Read the Chinese documentation above for design details and limitations.
+Workspace Folders is an unofficial community plugin for DeepSeek Harness 0.3.0-rc.4. It adds a workspace-level folder manager: open the workspace's context menu, choose **Manage folders**, and edit **Source folders** in a Codex-style modal. **Add folder** opens the native directory chooser directly. Changes are kept as a local draft and committed atomically on **Save**. Any attached folder can be **Make primary**; new top-level sessions start there, while existing sessions and worktrees keep their current directory. All source folders are shared by the workspace and become writable under `workspace-write` through `sandboxPolicy.registerWritableRoot` (read-only stays read-only). The native **Add workspace** flow also supports selecting multiple folders at once; a multi-folder selection opens an “Add workspace” draft before creating. Read the Chinese documentation above for design details and limitations.
 
 ## License
 

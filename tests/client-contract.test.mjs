@@ -5,7 +5,7 @@ import vm from 'node:vm'
 
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
-function loadClient() {
+function loadClient({ backend, react } = {}) {
   let captured
   const sandbox = {
     window: {
@@ -17,11 +17,12 @@ function loadClient() {
     },
   }
   sandbox.globalThis = sandbox
+  if (backend !== undefined) sandbox.__DSH_DIRECTORY_PICKER_BACKEND__ = { kind: backend }
   vm.runInNewContext(source, sandbox, { filename: 'client.js' })
   assert.ok(captured, 'client.js registers a module')
   assert.equal(captured.id, '@local/dsh-workspace-folders')
 
-  const reactStub = {
+  const reactStub = react ?? {
     createElement: () => null,
     useCallback: callback => callback,
     useEffect: () => {},
@@ -40,7 +41,7 @@ function loadClient() {
   }
 }
 
-function applyClient(plugin, sandbox) {
+function applyClient(plugin, sandbox, services = {}) {
   const effects = []
   const dictionaries = []
   const slots = []
@@ -68,6 +69,9 @@ function applyClient(plugin, sandbox) {
     },
   }
   const ctx = {
+    get(name) {
+      return services[name]
+    },
     effect(factory) {
       const disposer = factory()
       effects.push(disposer)
@@ -259,4 +263,180 @@ test('client uses the DSH modal pattern, theme tokens, and direct picker add flo
   assert.ok(!source.includes('wsf-editor-add-panel'))
   assert.ok(!source.includes('dialog.pathPlaceholder'))
   assert.ok(!source.includes('dialog.addConfirm'))
+})
+
+
+test('native directory flow adds multi-folder workspace selection without replacing the browse backend', () => {
+  const names = [
+    'sidebar.workspaces.directoryFlow',
+    'workspace.picker.directoryFlow',
+    'conversation.hero.workspace.directoryFlow',
+  ]
+  const { plugin, sandbox } = loadClient({ backend: 'native' })
+  const runtime = applyClient(plugin, sandbox)
+  for (const name of names) {
+    assert.ok(runtime.slotInjections.includes(name), `native flow injects ${name}`)
+    const entry = runtime.slots.find(slot => slot.meta.name === name)
+    assert.ok(entry, `native flow registers ${name}`)
+    assert.equal(entry.meta.priority, -100)
+    assert.equal(entry.meta.locale, 'workspaceFolders')
+    assert.equal(typeof entry.component, 'function')
+  }
+  assert.equal(runtime.slots.length, 5)
+
+  const browse = loadClient({ backend: 'browse' })
+  const browseRuntime = applyClient(browse.plugin, browse.sandbox)
+  assert.deepEqual([...browseRuntime.slotInjections].sort(), ['contextMenu.icon', 'shell.overlay'].sort())
+})
+
+function createHookRuntime() {
+  const refs = []
+  const states = []
+  const effects = []
+  let index = 0
+  const react = {
+    Fragment: Symbol('Fragment'),
+    createElement(type, props, ...children) {
+      return { type, props: props ?? {}, children }
+    },
+    useCallback(callback) {
+      index += 1
+      return callback
+    },
+    useEffect(effect) {
+      index += 1
+      effects.push(effect)
+      return () => {}
+    },
+    useId() {
+      const id = `id-${index}`
+      index += 1
+      return id
+    },
+    useLayoutEffect() {
+      index += 1
+    },
+    useRef(initial) {
+      const position = index++
+      if (!(position in refs)) refs[position] = { current: initial }
+      return refs[position]
+    },
+    useState(initial) {
+      const position = index++
+      if (!(position in states)) states[position] = typeof initial === 'function' ? initial() : initial
+      const value = states[position]
+      return [value, next => { states[position] = typeof next === 'function' ? next(value) : next }]
+    },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      return getSnapshot()
+    },
+  }
+  return {
+    react,
+    run(component, props) {
+      index = 0
+      effects.length = 0
+      const output = component(props)
+      for (const effect of effects.splice(0)) effect()
+      return output
+    },
+  }
+}
+
+function elementsOfType(node, type, found = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return found
+  if (node.type === type) found.push(node)
+  for (const child of node.children ?? []) elementsOfType(child, type, found)
+  return found
+}
+
+test('native Add workspace multi-select opens a create draft and submits the created workspace + extras', async () => {
+  const hooks = createHookRuntime()
+  const { plugin, sandbox } = loadClient({ backend: 'native', react: hooks.react })
+  const createdWith = []
+  let notification = null
+  const workspaces = {
+    list: { getSnapshot: () => ({ items: [] }) },
+    async create(input) {
+      createdWith.push(input.path)
+      return { workspaceId: 'ws-created', path: input.path }
+    },
+  }
+  const runtime = applyClient(plugin, sandbox, { workspaces })
+  const overlay = runtime.slots.find(slot => slot.meta.id === 'workspace-folders-editor')
+  const flowSlot = runtime.slots.find(slot => slot.meta.name === 'sidebar.workspaces.directoryFlow')
+  assert.ok(overlay)
+  assert.ok(flowSlot)
+
+  const fetches = []
+  sandbox.fetch = async (url, options = {}) => {
+    const body = options.body === undefined ? null : JSON.parse(options.body)
+    if (url === '/api/workspace-folders/pick-folders') {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          folders: [
+            { path: '/private/tmp/one', name: 'one', available: true },
+            { path: '/private/tmp/two', name: 'two', available: true },
+          ],
+        }),
+      }
+    }
+    fetches.push({ url, body })
+    return { ok: true, json: async () => ({ ok: true, state: {} }) }
+  }
+
+  const picked = []
+  const cancelled = []
+  const errors = []
+  const flowElement = flowSlot.component({
+    open: true,
+    t: key => key,
+    onPicked: path => picked.push(path),
+    onCancel: () => cancelled.push(true),
+    onError: message => errors.push(message),
+  })
+  hooks.run(flowElement.type, flowElement.props)
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  // The flow uses the multi-folder pick and hands all but the first selected
+  // directory to the existing editor store as a workspace-creation draft.
+  const store = overlay.component({ t: key => key }).props.store
+  const draft = store.getSnapshot()
+  assert.equal(draft.mode, 'create')
+  assert.equal(draft.primary, '/private/tmp/one')
+  assert.deepEqual(draft.folders.map(folder => folder.path), ['/private/tmp/two'])
+  assert.deepEqual(picked, [])
+  assert.deepEqual(cancelled, [])
+  assert.deepEqual(errors, [])
+
+  const overlayHooks = createHookRuntime()
+  const overlayElement = overlay.component({ t: key => key })
+  const overlayOutput = overlayHooks.run(overlayElement.type, overlayElement.props)
+  assert.equal(overlayOutput.type.name, 'WorkspaceFoldersEditorDialog')
+
+  const dialogHooks = createHookRuntime()
+  const dialogTree = dialogHooks.run(overlayOutput.type, overlayOutput.props)
+  const buttons = elementsOfType(dialogTree, 'button')
+  const createButton = buttons.find(button => JSON.stringify(button.children).includes('dialog.create'))
+  assert.ok(createButton)
+  assert.equal(createButton.props.disabled, false)
+
+  createButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  assert.deepEqual(createdWith, ['/private/tmp/one'])
+  assert.deepEqual(fetches, [{
+    url: '/api/workspace-folders',
+    body: {
+      action: 'replace',
+      workspaceId: 'ws-created',
+      primary: '/private/tmp/one',
+      paths: ['/private/tmp/two'],
+    },
+  }])
+  assert.deepEqual(picked, ['/private/tmp/one'])
+  assert.deepEqual(runtime.notifications, [{ text: 'status.created', success: true }])
+  assert.equal(store.getSnapshot(), null)
 })

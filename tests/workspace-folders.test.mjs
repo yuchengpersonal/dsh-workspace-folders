@@ -26,10 +26,10 @@ async function waitFor(predicate, timeoutMs = 1000) {
   assert.fail('condition was not met before the deadline')
 }
 
-async function requestJson(harness, { method = 'GET', path: requestPath = endpoint('s1'), body, peerKind = 'owner' } = {}) {
+async function requestJson(harness, { method = 'GET', path: requestPath = endpoint('s1'), body, peerKind = 'owner', route = harness.route } = {}) {
   const peer = peerKind === null ? undefined : { principal: { kind: peerKind } }
   const server = http.createServer((req, res) => {
-    Promise.resolve(harness.route.handler(req, res, peer)).catch(() => {
+    Promise.resolve(route.handler(req, res, peer)).catch(() => {
       if (!res.headersSent) res.statusCode = 500
       res.end()
     })
@@ -237,14 +237,19 @@ async function createWorld() {
     }
 
     await apply(ctx)
-    assert.equal(routes.length, 1)
-    assert.equal(routes[0].path, '/api/workspace-folders')
-    assert.equal(routes[0].auth, 'required')
+    assert.equal(routes.length, 2)
+    const route = routes.find(candidate => candidate.path === '/api/workspace-folders')
+    const pickRoute = routes.find(candidate => candidate.path === '/api/workspace-folders/pick-folders')
+    assert.ok(route)
+    assert.ok(pickRoute)
+    assert.equal(route.auth, 'required')
+    assert.equal(pickRoute.auth, 'required')
     assert.equal(contexts.length, 1)
 
     const harness = {
       ctx,
-      route: routes[0],
+      route,
+      pickRoute,
       context: contexts[0],
       agents,
       activeGrants,
@@ -970,4 +975,23 @@ test('DSH new-chat reuse of a blank Session follows primary while non-blank resu
   assert.equal(sync.status, 200)
   assert.equal(harness.workingDirectoryCalls.length, 2)
   assert.equal(blankWorktree.session._cwd, await fs.realpath(worktreePath))
+})
+
+
+test('multi-folder picker API rejects non-owners and wrong methods before opening a native chooser', async t => {
+  const world = await createWorld()
+  t.after(() => fs.rm(world.base, { recursive: true, force: true }))
+  const harness = await world.createHarness()
+  t.after(() => harness.close())
+  const pickPath = '/api/workspace-folders/pick-folders'
+
+  const viewer = await requestJson(harness, { path: pickPath, method: 'POST', body: { title: 'Pick' }, peerKind: 'viewer', route: harness.pickRoute })
+  assert.equal(viewer.status, 403)
+  assert.equal(viewer.json.error.code, 'forbidden')
+  const wrongMethod = await requestJson(harness, { path: pickPath, method: 'GET', route: harness.pickRoute })
+  assert.equal(wrongMethod.status, 405)
+  assert.equal(wrongMethod.json.error.code, 'bad_request')
+  const badTitle = await requestJson(harness, { path: pickPath, method: 'POST', body: { title: 42 }, route: harness.pickRoute })
+  assert.equal(badTitle.status, 400)
+  assert.equal(badTitle.json.error.code, 'bad_request')
 })

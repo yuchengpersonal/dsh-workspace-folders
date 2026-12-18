@@ -1,12 +1,13 @@
 # 验证记录
 
-验证环境：macOS，DeepSeek Harness Desktop **0.3.0-rc.4**（v0.2.0 复核；早期 UI 验证在 0.3.0-rc.3），profile `desktop`；使用一个本地工作区做验证。
+验证环境：macOS，DeepSeek Harness Desktop **0.3.0-rc.4**（v0.3.0 复核；早期 UI 验证在 0.3.0-rc.3），profile `desktop`；使用一个本地工作区做验证。
 
-本版本（v0.2.0）在之前两轮 UI 调整之上增加 **Make primary**：
+本版本（v0.3.0）在之前 UI 调整之上增加 **Make primary** 与 **添加工作区时多选文件夹**：
 
 1. **移除 composer 上方的文件夹条**，改为 Codex 式的工作区菜单入口 + “编辑工作区”弹窗（源文件夹列表 + 草稿 + 保存）；
 2. **添加文件夹改为直接打开宿主目录选择器**——没有路径输入框、没有“选择文件夹…”二级按钮、没有“添加到列表”步骤。选择后自动校验进入草稿，最后仍由 **保存** 原子提交；
-3. **Make primary**——附加行可在草稿中设为主文件夹；保存后新 chat（含 DSH 复用的 blank 顶层会话）从 primary 开始，已开始 turn 的会话/worktree 不迁移。记录 schema 升级为 v2（兼容 v1），授权按“源文件夹 − 会话当前 cwd”同步。
+3. **Make primary**——附加行可在草稿中设为主文件夹；保存后新 chat（含 DSH 复用的 blank 顶层会话）从 primary 开始，已开始 turn 的会话/worktree 不迁移。记录 schema 升级为 v2（兼容 v1），授权按“源文件夹 − 会话当前 cwd”同步；
+4. **添加工作区可多选文件夹**——macOS 的目录选择器一次可选多个目录，多选后进入可调整 primary 的添加工作区草稿，再创建并写入附加 folders。
 
 详见 [设计文档](03-design.md)。
 
@@ -21,9 +22,11 @@ node --check lib/core.js
 node --test tests/*.test.mjs
 ```
 
-最终结果：**12 项测试全部通过**，0 失败（2 项 Client 契约 + 10 项 Host/存储/生命周期测试）。
+最终结果：**15 项测试全部通过**，0 失败（4 项 Client 契约 + 11 项 Host/存储/生命周期测试）。
 
-- **Host / 存储 / 生命周期（10 项）**：记录 schema v1/v2 兼容；会话兼容 add/remove；重复/primary/根/文件/不存在拒绝；并发添加；非 owner/无 peer 403；重载后重新 apply 与 grant 重建；不可用目录；Workspace 隔离与 worktree；Agent 创建/销毁生命周期；primary 设置/回滚/失败保护；blank 顶层会话（含 DSH New chat 的 blank reuse）应用 primary；有内容的 resume/fork、subagent 不迁移；worktree cwd 事件重算授权。
+- **Host / 存储 / 生命周期（11 项）**：记录 schema v1/v2 兼容；会话兼容 add/remove；重复/primary/根/文件/不存在拒绝；并发添加；非 owner/无 peer 403；重载后重新 apply 与 grant 重建；不可用目录；Workspace 隔离与 worktree；Agent 创建/销毁生命周期；primary 设置/回滚/失败保护；blank 顶层会话（含 DSH New chat 的 blank reuse）应用 primary；有内容的 resume/fork、subagent 不迁移；worktree cwd 事件重算授权。
+- **多选添加工作区 API**：`POST /api/workspace-folders/pick-folders` 存在且 owner-only；viewer 403，GET 405，非法 title 400（这三项在无原生对话框的路径上验证）；原生实现 macOS 通过 `osascript` 启动带 `allowsMultipleSelection=true` 的 `NSOpenPanel`。
+- **Client 多选契约**：native backend 时在三个 directoryFlow hole 以 `priority:-100` 注册并受 `remoteAccess.whenAccess` 门控；browse backend 不替换原流程；hook 级仿真覆盖「多选 → `mode:create` 草稿 → 点击创建 → `workspaces.create` → 一次 `replace` 写 primary/paths → 原 owner onPicked 打开 workspace」。
 - **工作区编辑器 API**：`GET ?workspaceId=...` 返回 `workspacePath/primary/primaryAvailable`；`preview` 可用草稿 primary 校验且不落盘；`replace` 用一次 canonical 数组 + primary 整体提交；任一错误路径使整次 `replace` 在写入前失败；旧客户端不传 primary 时保持当前值；成功或清空后，项目内 **所有 live Agents** 的 grants 按源集合与当前 cwd 同步；未知 workspace 返回 `workspace_not_found`；旧的 `sessionId` add/remove 仍通过。
 - **Client 契约**：不再向 `conversation.input.dock` 注入；注册 `contextMenus` target=`workspace` 的 `workspace.folders` 菜单贡献（order 150）与 `contextMenu.icon`；注册 `shell.overlay` 的 `workspace-folders-editor`；en/zh key 一致且所有字面 `t('...')` key 有翻译；菜单文案最终为 `管理文件夹` / `Manage folders`（无省略号），footer 说明最终为 `由此工作区的所有会话共享。` / `Shared by every session in this workspace.`；**没有路径输入框 / 无 `type:'text'` / 无 `dialog.pathPlaceholder`**；`addFolder()` 先 `await pickDirectory()`，再 `preview`，成功才加入草稿；含 Make primary 双语 key、`primary: draftPrimary` 的 preview/replace payload 与 `wsf-editor-make-primary` 按钮。
 - **Client 静态无障碍/主题契约**：使用 DSH modal/elevation/radius/theme token；无硬编码 hex/rgb/hsl 颜色；不 import `@deepseek-ai/dsh-client-ui-primitives`；含 `role="dialog"`、`aria-modal`、`aria-labelledby`、`aria-describedby`、`aria-live`、`aria-busy`、`role="status"`、Escape/Tab 焦点处理；不使用 `document.body.appendChild`。
@@ -157,3 +160,20 @@ DSH 插件页的 **Git 仓库** 输入框会把填写的仓库当作插件包根
 - 有历史的会话、有内容的 fork 和 worktree 的 cwd 未被 primary 迁移：由单元测试与本地 running DSH 当前会话观察验证；工作树本身的交互未在本轮重走创建流程。
 - 真实读屏器未运行；已用 AX tree 验证 label 含完整路径、aria-live 播报和焦点恢复路径。
 - 非阻塞边界：正常 UI 总会把旧 primary 作为附加 source 保留，因此旧 primary 上的 blank 继续跟随；只有 API 调用者手动把旧 primary 从 paths 删除时，该旧路径上的 blank 才不再跟随。若用户显式把 worktree 路径添加为 source，该路径上的 blank 也会按 source 规则跟随 primary。
+
+## 9. v0.3.0：新增“多文件夹”添加工作区
+
+### 实现
+
+- 当 DSH 页面广告 `__DSH_DIRECTORY_PICKER_BACKEND__.kind === 'native'` 时，Client 以 `priority: -100` 接管 `sidebar.workspaces.directoryFlow`、`workspace.picker.directoryFlow`、`conversation.hero.workspace.directoryFlow` 三个 hole（并受 `remoteAccess.whenAccess('directoryPicker/pick', ...)` 门控）；browse 后端继续使用 DSH 原流程。旧占用者仍在但 inactive，插件卸载/禁用后可恢复。
+- Host 新增 `POST /api/workspace-folders/pick-folders`（owner-only）。macOS 使用 `osascript` + `NSOpenPanel`，`allowsMultipleSelection = true`、`canChooseDirectories = true`、`canChooseFiles = false`，返回 canonical paths 和 available 状态。端点不会写 storage 或创建 workspace。
+- 选 1 个目录：继续使用原有的 `onPicked(path)` adopt 流程。选多个：打开同一个 **编辑工作区** Modal 的 create 草稿（标题 **添加工作区**，primary 默认为第一个选中目录，其余是附加目录）；可以 **设为主文件夹**、**添加文件夹**（再次多选）或 `×`。点击 **创建** 先调用 `workspaces.create({ path: draftPrimary })`，再以 `workspaceId` 调用 `replace` 写入 primary+paths，最后用原 owner 的 `onPicked` 以 DSH 正常流程打开。若 primary 是已有 workspace，Client 用 `workspace_exists` 拒绝覆盖并提示；后续创建的 workspace 在失败的 save 重试时复用。
+- Platform fallback：非 macOS native 后端收到 `picker_unsupported` 时回退 `ctx.uiWorkspace.pickDirectory()` 的原生单选流程；browse 后端不注册 override。
+- 新端点使用同一 owner 认证、限并发 `picker_busy`、并返回结构化 `picker_failed`；title 仅为 argv，不执行命令。
+
+### 验证
+
+- 15/15 自动测试通过（4 Client + 11 Host）。新增 hook 仿真通过：多选两个目录 → create draft（primary `/private/tmp/one`，附加 `/private/tmp/two`）→ 点击创建 → `workspace.create('/private/tmp/one')` → `replace(workspaceId='ws-created', primary=one, paths=[two])` → `onPicked(one)` → notify。另测 native/browse slot 注册差异，以及多选 API 的 owner/方法/参数拒绝。
+- 在运行中的 DSH 中重新加载后，`cordis_inspect` 的 `sidebar.workspaces.directoryFlow` occupants 显示我们的 `priority:-100 active:true`，原 `priority:0 active:false`；其他两个 hole 同源注册。
+- 真实点击 `添加工作区` 后系统出现 `/usr/bin/osascript -l JavaScript ...` 进程，`ps` 确认脚本参数为 `allowsMultipleSelection = true`。终止该选择进程后，DSH 的 **无法打开文件夹** 对话框显示“无法打开文件夹选择器，请重试。”；点击“取消”后关闭，随后再次点击 `添加工作区` 能重新启动原生多选面板。测试后已再次关闭面板和错误对话框，未创建 workspace、未改 storage。
+- 限制：CUA 无法控制该 `NSOpenPanel`（CLI 进程不属于可操作应用），因此没有在真实 macOS 面板中实际勾选两个目录并点击“打开”；多选后的启动、草稿、创建和附加目录写入由 hook 仿真与 Host API 测试覆盖。浏览式后端和 Windows/Linux 原生多选不在本轮的实测范围。

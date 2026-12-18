@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -24,8 +25,74 @@ export const name = 'workspace-folders'
 export const inject = ['storageDomain', 'webServer', 'sandboxPolicy', 'systemPrompt', 'agents']
 
 const ROUTE_PATH = '/api/workspace-folders'
+const PICK_ROUTE = '/api/workspace-folders/pick-folders'
 const CONTEXT_NAME = 'workspace-folders:current'
 const MAX_BODY_BYTES = 64 * 1024
+
+// The DSH native picker asks for one directory. This companion panel keeps
+// the same macOS AppKit affordances (including a working Go to Folder field)
+// but opts into the multiple selection that "Add workspace" needs.
+const MAC_MULTI_PANEL = `
+ObjC.import('AppKit');
+function run(argv) {
+  var app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  var mainMenu = $.NSMenu.alloc.init;
+  mainMenu.addItem($.NSMenuItem.alloc.init);
+  var editMenu = $.NSMenu.alloc.initWithTitle('Edit');
+  var editItem = $.NSMenuItem.alloc.init;
+  editItem.submenu = editMenu;
+  mainMenu.addItem(editItem);
+  editMenu.addItemWithTitleActionKeyEquivalent('Undo', 'undo:', 'z');
+  editMenu.addItemWithTitleActionKeyEquivalent('Redo', 'redo:', 'Z');
+  editMenu.addItemWithTitleActionKeyEquivalent('Cut', 'cut:', 'x');
+  editMenu.addItemWithTitleActionKeyEquivalent('Copy', 'copy:', 'c');
+  editMenu.addItemWithTitleActionKeyEquivalent('Paste', 'paste:', 'v');
+  editMenu.addItemWithTitleActionKeyEquivalent('Select All', 'selectAll:', 'a');
+  app.mainMenu = mainMenu;
+  var panel = $.NSOpenPanel.openPanel;
+  panel.canChooseFiles = false;
+  panel.canChooseDirectories = true;
+  panel.canCreateDirectories = true;
+  panel.allowsMultipleSelection = true;
+  panel.message = argv[0];
+  $.NSOperationQueue.mainQueue.addOperationWithBlock(function() {
+    app.activateIgnoringOtherApps(true);
+  });
+  if (panel.runModal !== $.NSModalResponseOK) return '';
+  var urls = panel.URLs;
+  var paths = [];
+  for (var i = 0; i < urls.count; i++) paths.push(ObjC.unwrap(urls.objectAtIndex(i).path));
+  return JSON.stringify(paths);
+}
+`
+
+function runExecutable(command, args) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { encoding: 'utf8', maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(stdout)
+    })
+  })
+}
+
+async function pickFoldersNative(title) {
+  if (process.platform !== 'darwin') {
+    throw new FolderError('picker_unsupported', 'This host has no multi-folder native picker.', 501)
+  }
+  const stdout = await runExecutable('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_MULTI_PANEL, title])
+  if (stdout.trim().length === 0) return []
+  let paths
+  try {
+    paths = JSON.parse(stdout)
+  } catch {
+    throw new FolderError('picker_failed', 'The folder chooser returned an unexpected result.', 500)
+  }
+  if (!Array.isArray(paths) || paths.some(item => typeof item !== 'string')) {
+    throw new FolderError('picker_failed', 'The folder chooser returned an unexpected result.', 500)
+  }
+  return paths
+}
 
 function logWarn(ctx, message, error) {
   const suffix = error === undefined ? '' : `: ${error instanceof Error ? error.message : String(error)}`
@@ -124,6 +191,7 @@ export async function apply(ctx) {
   /** @type {Map<string, Promise<void>>} */
   const sessionLocks = new Map()
   const disposedAgents = new WeakSet()
+  let pickerRunning = false
 
   const pathsOf = key => {
     const record = folders.get(key)
@@ -580,6 +648,59 @@ export async function apply(ctx) {
     auth: 'required',
     handler: handleRequest,
   }), 'workspace-folders: owner-only HTTP API')
+
+  async function handlePickFoldersRequest(req, res, peer) {
+    try {
+      if (peer?.principal?.kind !== 'owner') {
+        throw new FolderError('forbidden', 'Only the local workspace owner can choose workspace folders.', 403)
+      }
+      if (req.method !== 'POST') {
+        res.setHeader('allow', 'POST')
+        throw new FolderError('bad_request', 'Only POST is supported.', 405)
+      }
+      const body = await readJsonBody(req)
+      let title = 'Select Workspace Folders'
+      if (body.title !== undefined) {
+        if (typeof body.title !== 'string') {
+          throw new FolderError('bad_request', 'title must be a string.', 400)
+        }
+        if (body.title.trim().length > 0) title = body.title.trim().slice(0, 160)
+      }
+      if (pickerRunning) {
+        throw new FolderError('picker_busy', 'A folder chooser is already open.', 409)
+      }
+      pickerRunning = true
+      let picked
+      try {
+        picked = await pickFoldersNative(title)
+      } catch (error) {
+        if (error instanceof FolderError) throw error
+        logWarn(ctx, 'multi-folder picker failed', error)
+        throw new FolderError('picker_failed', 'The folder chooser could not be opened.', 500)
+      } finally {
+        pickerRunning = false
+      }
+      const folders = []
+      const seen = new Set()
+      for (const raw of picked) {
+        const resolved = await resolveExistingFolder(raw, raw)
+        if (seen.has(resolved)) continue
+        seen.add(resolved)
+        folders.push({ path: resolved, name: folderDisplayName(resolved), available: true })
+      }
+      sendJson(res, 200, { ok: true, folders })
+    } catch (error) {
+      if (!(error instanceof FolderError)) logWarn(ctx, 'pick request failed', error)
+      fail(res, error)
+    }
+  }
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: PICK_ROUTE,
+    auth: 'required',
+    handler: handlePickFoldersRequest,
+  }), 'workspace-folders: owner-only multi-folder picker API')
 
   function isTopLevelSession(agent) {
     const header = agent.session.header
