@@ -37,6 +37,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "icon-180.png",
     "README.md"
   ],
   "scripts": {
