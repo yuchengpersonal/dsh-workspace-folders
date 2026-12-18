@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-workspace-folders',
+  id: '@yuchengpersonal/dsh-workspace-folders',
   factory(require) {
     const React = require('react')
     const h = React.createElement

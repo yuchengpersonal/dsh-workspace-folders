@@ -20,7 +20,7 @@ function loadClient({ backend, react } = {}) {
   if (backend !== undefined) sandbox.__DSH_DIRECTORY_PICKER_BACKEND__ = { kind: backend }
   vm.runInNewContext(source, sandbox, { filename: 'client.js' })
   assert.ok(captured, 'client.js registers a module')
-  assert.equal(captured.id, '@local/dsh-workspace-folders')
+  assert.equal(captured.id, '@yuchengpersonal/dsh-workspace-folders')
 
   const reactStub = react ?? {
     createElement: () => null,

@@ -1,7 +1,6 @@
 {
-  "name": "@local/dsh-workspace-folders",
+  "name": "@yuchengpersonal/dsh-workspace-folders",
   "version": "0.3.1",
-  "private": true,
   "type": "module",
   "description": "Attach multiple folders to one DSH workspace, with shared per-project configuration and sandbox-aware access.",
   "license": "MIT",
@@ -55,5 +54,8 @@
         "@deepseek-ai/dsh-client-ui-context-menu"
       ]
     }
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
