@@ -23,7 +23,15 @@
 
 当前在 DSH **0.3.0-rc.4** 上验证；`engines.dsh: ^0.3.0-rc.3` 允许该版本。Node.js 22+ 用于跑测试。
 
-**从 GitHub 直接安装（推荐，v0.1.1 起）**：在 DSH 的 **Plugins → Add plugin → 安装第三方插件 → Git 仓库** 中输入：
+**从 npm 安装（推荐，v0.3.1 起）**：
+
+```sh
+dsh plugin --profile web add @yuchengpersonal/dsh-workspace-folders
+```
+
+或在 DSH 的 **Plugins → Add plugin** 中搜索包名安装。
+
+**从 GitHub 直接安装（v0.1.1 起）**：在 DSH 的 **Plugins → Add plugin → 安装第三方插件 → Git 仓库** 中输入：
 
 ```text
 https://github.com/yuchengpersonal/dsh-workspace-folders.git
