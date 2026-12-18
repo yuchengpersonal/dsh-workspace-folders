@@ -62,6 +62,7 @@ window.__ModuleLoader__.load({
       'status.primary': 'Set {name} as the primary folder. Choose Save to apply.',
       'status.addedCreate': 'Added {name} to the list. Choose Create to apply.',
       'status.addedManyCreate': 'Added {count} folders to the list. Choose Create to apply.',
+      'status.addedMany': 'Added {count} folders to the list. Choose Save to apply.',
       'status.removedCreate': 'Removed {name} from the list. Choose Create to apply.',
       'status.primaryCreate': 'Set {name} as the primary folder. Choose Create to apply.',
       'status.saved': 'Workspace folders saved.',
@@ -116,6 +117,7 @@ window.__ModuleLoader__.load({
       'status.primary': '已将 {name} 设为主文件夹。点击“保存”后生效。',
       'status.addedCreate': '已将 {name} 加入列表。点击“创建”后生效。',
       'status.addedManyCreate': '已将 {count} 个文件夹加入列表。点击“创建”后生效。',
+      'status.addedMany': '已将 {count} 个文件夹加入列表。点击“保存”后生效。',
       'status.removedCreate': '已将 {name} 从列表移除。点击“创建”后生效。',
       'status.primaryCreate': '已将 {name} 设为主文件夹。点击“创建”后生效。',
       'status.saved': '工作区文件夹已保存。',
@@ -498,57 +500,70 @@ window.__ModuleLoader__.load({
         setAddError(null)
         setSaveError(null)
         try {
-          if (creating) {
-            const picked = await pickFolders()
-            if (!Array.isArray(picked) || picked.length === 0) return
-            const additions = []
-            for (const candidate of picked) {
-              const folderPath = typeof candidate === 'string' ? candidate : candidate?.path
-              if (typeof folderPath !== 'string' || folderPath.length === 0) continue
-              if (folderPath === draftPrimary) throw makeError('folder_is_primary')
-              if (draftFolders.some(item => item.path === folderPath)
-                || additions.some(item => item.path === folderPath)) {
-                throw makeError('folder_duplicate')
-              }
+          let pickedFolders
+          try {
+            pickedFolders = await pickFolders()
+          } catch (error) {
+            if (error?.code !== 'picker_unsupported') throw error
+            let picked
+            try {
+              picked = await pickDirectory()
+            } catch {
+              throw makeError('picker_failed')
+            }
+            pickedFolders = typeof picked === 'string' && picked.length > 0
+              ? [{ path: picked, available: true }]
+              : []
+          }
+          if (!Array.isArray(pickedFolders) || pickedFolders.length === 0) return
+          const additions = []
+          for (const candidate of pickedFolders) {
+            const rawPath = typeof candidate === 'string' ? candidate : candidate?.path
+            if (typeof rawPath !== 'string' || rawPath.length === 0) continue
+            if (rawPath === draftPrimary) throw makeError('folder_is_primary')
+            if (draftFolders.some(item => item.path === rawPath)
+              || additions.some(item => item.path === rawPath)) {
+              throw makeError('folder_duplicate')
+            }
+            if (creating) {
               additions.push({
-                path: folderPath,
-                name: (typeof candidate === 'object' && candidate?.name) || basename(folderPath),
+                path: rawPath,
+                name: (typeof candidate === 'object' && candidate?.name) || basename(rawPath),
                 available: typeof candidate === 'object' ? candidate?.available !== false : true,
               })
+              continue
             }
-            if (additions.length === 0) return
-            setDraftFolders(current => [...current, ...additions])
+            const body = await fetchJson('/api/workspace-folders', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { accept: 'application/json', 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'preview', workspaceId: request.workspaceId, path: rawPath, primary: draftPrimary }),
+            })
+            if (!mountedRef.current) return
+            const folder = body.folder
+            if (folder.path === draftPrimary) throw makeError('folder_is_primary')
+            if (draftFolders.some(item => item.path === folder.path)
+              || additions.some(item => item.path === folder.path)) {
+              throw makeError('folder_duplicate')
+            }
+            additions.push({
+              path: folder.path,
+              name: folder.name || basename(folder.path),
+              available: folder.available !== false,
+            })
+          }
+          if (additions.length === 0) return
+          setDraftFolders(current => [...current, ...additions])
+          const name = additions[0].name
+          if (creating) {
             announce(additions.length === 1
-              ? t('status.addedCreate', { name: additions[0].name })
+              ? t('status.addedCreate', { name })
               : t('status.addedManyCreate', { count: additions.length }))
-            return
+          } else {
+            announce(additions.length === 1
+              ? t('status.added', { name })
+              : t('status.addedMany', { count: additions.length }))
           }
-          let picked
-          try {
-            picked = await pickDirectory()
-          } catch {
-            throw makeError('picker_failed')
-          }
-          if (typeof picked !== 'string' || picked.length === 0) return
-          const body = await fetchJson('/api/workspace-folders', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { accept: 'application/json', 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'preview', workspaceId: request.workspaceId, path: picked, primary: draftPrimary }),
-          })
-          if (!mountedRef.current) return
-          const folder = body.folder
-          if (folder.path === draftPrimary) throw makeError('folder_is_primary')
-          if (draftFolders.some(item => item.path === folder.path)) {
-            throw makeError('folder_duplicate')
-          }
-          const next = {
-            path: folder.path,
-            name: folder.name || basename(folder.path),
-            available: folder.available !== false,
-          }
-          setDraftFolders(current => [...current, next])
-          announce(t('status.added', { name: next.name }))
         } catch (error) {
           if (mountedRef.current) setAddError(error?.code ?? 'unknown')
         } finally {
@@ -854,7 +869,10 @@ window.__ModuleLoader__.load({
         }, 'workspace-folders: styles')
 
         const getWorkspaces = () => typeof ctx.get === 'function' ? ctx.get('workspaces') : undefined
-        async function pickFoldersForFlow() {
+        async function pickFoldersFromHost() {
+          if (globalThis.__DSH_DIRECTORY_PICKER_BACKEND__?.kind !== 'native') {
+            throw makeError('picker_unsupported')
+          }
           const body = await fetchJson('/api/workspace-folders/pick-folders', {
             method: 'POST',
             credentials: 'same-origin',
@@ -895,7 +913,7 @@ window.__ModuleLoader__.load({
           ...props,
           store,
           pickDirectory: () => ctx.uiWorkspace.pickDirectory(),
-          pickFolders: pickFoldersForFlow,
+          pickFolders: pickFoldersFromHost,
           createWorkspace: createWorkspaceForFlow,
           notify: (text, success) => { ctx.contextMenus.notify(text, success) },
         })))
@@ -915,7 +933,7 @@ window.__ModuleLoader__.load({
             locale: NS,
           }, props => h(WorkspaceDirectoryFlow, {
             ...props,
-            pickFolders: pickFoldersForFlow,
+            pickFolders: pickFoldersFromHost,
             pickDirectory: () => ctx.uiWorkspace.pickDirectory(),
             openCreate: openCreateDraft,
           }))))

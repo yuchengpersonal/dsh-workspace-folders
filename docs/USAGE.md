@@ -13,8 +13,8 @@
 3. **编辑工作区** 弹窗列出 **源文件夹**：
    - **主文件夹 / Primary** 行显示当前 primary 的名称、完整路径和徽标，不能直接移除；默认 primary 是当前 workspace 的原始 path，不可用时显示 **不可用 / Unavailable**；
    - 每个附加文件夹一行，显示名称、完整路径、**设为主文件夹 / Make primary** 按钮和 `×` 移除按钮；目录丢失或变成符号链接时会标 **不可用 / Unavailable**，仍可从列表移除（设为主文件夹会被禁用）；
-4. 点击 **添加文件夹 / Add folder** 会**直接打开 DSH 宿主原生目录选择器**（一步选择）。没有路径输入框，也没有“选择文件夹…”二级按钮或“添加到列表”步骤；取消选择器不会造成任何修改。
-5. 选中目录后会自动规范化/校验并加入本地草稿（尚未生效），焦点回到“添加文件夹”；点附加目录的 `×` 也只是从草稿移除。点 **设为主文件夹 / Make primary** 会把该目录切到 primary 位置、把旧 primary 放进附加列表；这也只是草稿操作，状态区会提示需保存。只有点 **保存 / Save** 才把 primary + paths 作为一个原子 `replace` 写入。关闭/取消会丢弃草稿；没有改动时保存禁用。
+4. 点击 **添加文件夹 / Add folder** 会**直接打开 DSH 宿主原生目录选择器**。macOS native 面板支持**一次选择一个或多个目录**；没有路径输入框，也没有“选择文件夹…”二级按钮或“添加到列表”步骤；取消选择器不会造成任何修改。
+5. 选中目录后会逐个自动规范化/校验并加入本地草稿（尚未生效），焦点回到“添加文件夹”；点附加目录的 `×` 也只是从草稿移除。点 **设为主文件夹 / Make primary** 会把该目录切到 primary 位置、把旧 primary 放进附加列表；这也只是草稿操作，状态区会提示需保存。只有点 **保存 / Save** 才把 primary + paths 作为一个原子 `replace` 写入。关闭/取消会丢弃草稿；没有改动时保存禁用。
 6. 焦点、无障碍：目录选择/校验期间显示“正在添加文件夹…”并统一禁用弹窗控件；Esc（或 X、取消、遮罩）关闭弹窗，关闭后焦点返回调用它的控件。移除/成功/错误在 live region 播报；错误用 `role="alert"`；关闭弹窗由焦点圈定与 Escape 处理支持。
 
 直接以 `sessionId` 调用早期 API 的兼容行为仍然保留，但新的工作区 UI 只用 `workspaceId`。
@@ -76,4 +76,4 @@ install_bundle target = /path/to/dsh-workspace-folders
 node --test tests/*.test.mjs
 ```
 
-测试覆盖记录 v1/v2 兼容、workspaceId 的预览/整组替换、primary 切换与持久化、blank 顶层会话（含 DSH 复用的 blank）应用 primary、已有内容的 resume/fork 不迁移、worktree cwd 变化后 grants 重算、session 兼容 add/remove、重复/主目录/根目录/文件/不存在目录拒绝、非 owner 403、并发添加不丢失、卸载/重载后 grants 重建、目录不可用时的状态，以及 Client 菜单/overlay 注册、双语字典、Make primary 交互和弹窗无障碍契约。完整报告见 [04-verification.md](04-verification.md)。
+测试覆盖记录 v1/v2 兼容、workspaceId 的预览/整组替换、primary 切换与持久化、blank 顶层会话（含 DSH 复用的 blank）应用 primary、已有内容的 resume/fork 不迁移、worktree cwd 变化后 grants 重算、session 兼容 add/remove、重复/主目录/根目录/文件/不存在目录拒绝、非 owner 403、并发添加不丢失、多选添加文件夹与预览校验、卸载/重载后 grants 重建、目录不可用时的状态，以及 Client 菜单/overlay 注册、双语字典、Make primary 交互和弹窗无障碍契约。完整报告见 [04-verification.md](04-verification.md)。

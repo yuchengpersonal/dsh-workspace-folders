@@ -204,7 +204,7 @@ test('client contributes a workspace menu action and its editor overlay (not a c
   assert.equal(runtime.removed(), 1)
 })
 
-test('client uses the DSH modal pattern, theme tokens, and direct picker add flow', () => {
+test('client uses the DSH modal pattern, theme tokens, and multi-folder add flow', () => {
   const { plugin, sandbox } = loadClient()
   const runtime = applyClient(plugin, sandbox)
   const css = runtime.css
@@ -249,6 +249,9 @@ test('client uses the DSH modal pattern, theme tokens, and direct picker add flo
   assert.match(source, /primary: draftPrimary,[\s\S]*?paths: draftFolders\.map/)
   assert.ok(source.includes('state.primaryAvailable'))
   assert.ok(source.includes('dialog.makePrimaryLabel'))
+  assert.match(source, /async function addFolder\(\)[\s\S]*await pickFolders\(\)/)
+  assert.ok(source.includes('status.addedMany'))
+  assert.ok(source.includes('picker_unsupported'))
   const listStart = source.indexOf("h('ul', { className: 'wsf-editor-list' },")
   const listEnd = source.indexOf('...draftFolders.map', listStart)
   const primaryRowSource = source.slice(listStart, listEnd)
@@ -293,7 +296,12 @@ function createHookRuntime() {
   const refs = []
   const states = []
   const effects = []
+  const effectDeps = []
   let index = 0
+  const depsChanged = (previous, next) => {
+    if (previous === undefined || !Array.isArray(next)) return true
+    return previous.length !== next.length || previous.some((value, position) => !Object.is(value, next[position]))
+  }
   const react = {
     Fragment: Symbol('Fragment'),
     createElement(type, props, ...children) {
@@ -303,9 +311,9 @@ function createHookRuntime() {
       index += 1
       return callback
     },
-    useEffect(effect) {
-      index += 1
-      effects.push(effect)
+    useEffect(effect, deps) {
+      const position = index++
+      if (depsChanged(effectDeps[position], deps)) effects.push({ position, deps, effect })
       return () => {}
     },
     useId() {
@@ -337,7 +345,10 @@ function createHookRuntime() {
       index = 0
       effects.length = 0
       const output = component(props)
-      for (const effect of effects.splice(0)) effect()
+      for (const task of effects.splice(0)) {
+        effectDeps[task.position] = task.deps === undefined ? undefined : [...task.deps]
+        task.effect()
+      }
       return output
     },
   }
@@ -439,4 +450,88 @@ test('native Add workspace multi-select opens a create draft and submits the cre
   assert.deepEqual(picked, ['/private/tmp/one'])
   assert.deepEqual(runtime.notifications, [{ text: 'status.created', success: true }])
   assert.equal(store.getSnapshot(), null)
+})
+
+test('edit workspace Add folder uses the host multi-picker and previews every selected folder before adding the batch', async () => {
+  const hooks = createHookRuntime()
+  const { plugin, sandbox } = loadClient({ backend: 'native', react: hooks.react })
+  const runtime = applyClient(plugin, sandbox, {})
+  const overlay = runtime.slots.find(slot => slot.meta.id === 'workspace-folders-editor')
+  assert.ok(overlay)
+  sandbox.requestAnimationFrame = () => 0
+  sandbox.AbortController = globalThis.AbortController
+
+  const workspaceId = 'ws-edit'
+  const workspacePath = '/private/tmp/ws-edit'
+  const calls = []
+  sandbox.fetch = async (url, options = {}) => {
+    const body = options.body === undefined ? null : JSON.parse(options.body)
+    calls.push({ url, body })
+    if (url === `/api/workspace-folders?workspaceId=${workspaceId}`) {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          state: {
+            workspaceId,
+            workspaceTitle: 'my_tools',
+            workspacePath,
+            primary: workspacePath,
+            primaryAvailable: true,
+            workingDirectory: workspacePath,
+            folders: [],
+            canManage: true,
+            activeGrants: [],
+          },
+        }),
+      }
+    }
+    if (url === '/api/workspace-folders/pick-folders') {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          folders: [
+            { path: '/private/tmp/a', name: 'a', available: true },
+            { path: '/private/tmp/b', name: 'b', available: true },
+          ],
+        }),
+      }
+    }
+    if (url === '/api/workspace-folders' && body?.action === 'preview') {
+      const name = body.path.split('/').filter(Boolean).pop()
+      return { ok: true, json: async () => ({ ok: true, folder: { path: body.path, name, available: true } }) }
+    }
+    throw new Error(`unexpected fetch ${url}`)
+  }
+
+  const store = overlay.component({ t: key => key }).props.store
+  store.open({ workspaceId, displayTitle: 'my_tools', path: workspacePath })
+  const overlayElement = overlay.component({ t: key => key })
+  const dialogElement = hooks.run(overlayElement.type, overlayElement.props)
+
+  hooks.run(dialogElement.type, dialogElement.props)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  let dialogTree = hooks.run(dialogElement.type, dialogElement.props)
+  assert.ok(!JSON.stringify(dialogTree).includes('dialog.loading'), 'workspace state loaded before interaction')
+
+  const addButton = elementsOfType(dialogTree, 'button')
+    .find(button => JSON.stringify(button.children).includes('dialog.add'))
+  assert.ok(addButton)
+  addButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 60))
+
+  const pickCalls = calls.filter(call => call.url === '/api/workspace-folders/pick-folders')
+  const previewCalls = calls.filter(call => call.body?.action === 'preview')
+  assert.equal(pickCalls.length, 1)
+  assert.deepEqual(previewCalls.map(call => call.body), [
+    { action: 'preview', workspaceId, path: '/private/tmp/a', primary: workspacePath },
+    { action: 'preview', workspaceId, path: '/private/tmp/b', primary: workspacePath },
+  ])
+
+  dialogTree = hooks.run(dialogElement.type, dialogElement.props)
+  const rendered = JSON.stringify(dialogTree)
+  assert.ok(rendered.includes('/private/tmp/a'))
+  assert.ok(rendered.includes('/private/tmp/b'))
+  assert.ok(rendered.includes('status.addedMany'))
 })
