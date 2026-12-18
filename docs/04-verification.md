@@ -156,3 +156,4 @@ DSH 插件页的 **Git 仓库** 输入框会把填写的仓库当作插件包根
 - 原生 NSOpenPanel 内实际选中目录仍不可由 CUA 操作（见第 3.2 节）；本轮添加功能走了 API 测试和真实 UI 的 primary 按钮，不涉及选择器内点击。
 - 有历史的会话、有内容的 fork 和 worktree 的 cwd 未被 primary 迁移：由单元测试与本地 running DSH 当前会话观察验证；工作树本身的交互未在本轮重走创建流程。
 - 真实读屏器未运行；已用 AX tree 验证 label 含完整路径、aria-live 播报和焦点恢复路径。
+- 非阻塞边界：正常 UI 总会把旧 primary 作为附加 source 保留，因此旧 primary 上的 blank 继续跟随；只有 API 调用者手动把旧 primary 从 paths 删除时，该旧路径上的 blank 才不再跟随。若用户显式把 worktree 路径添加为 source，该路径上的 blank 也会按 source 规则跟随 primary。

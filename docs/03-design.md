@@ -119,6 +119,7 @@ key 是上面的 project key；value：
 - **不改 `workspace.path`**，也不改历史 Session 的 header/project membership。primary 只影响尚未开始任何 turn 的顶层 blank 会话的当前目录；
 - 应用规则使用 DSH 自己的 **blank** 定义与 New chat reuse 语义：顶层（`origin` 为空、`delegationDepth` 0）、尚未开始任何 turn（`turnBoundaryOf`: `lastTurn === 0`、`openTurnStartSeq === null`），且当前 cwd 是 `workspacePath` 或已附加 source 时，才通过 `ctx.workingDirectory.set(agent, primary)` 对齐 primary。因此新建、`source = 'resume'` 复用的 blank、以及 primary 保存后已存在的 live blank 都会跟随；任何已开始 turn 的会话（包括有历史的 resume/fork）以及 worktree 的 cwd 都不迁移，subagent/side/rewind 也不跟随。DSH Forge 可以在首个 turn 前进入 worktree（此时仍是 blank）；该 cwd 不在 workspacePath/source 集合中，所以同样不会被拉回 primary；
 - `workspace-root/change` 后重算授权：所有 source folders 对同 workspace 的会话共享，每个会话的额外可写根 = 源集合中不等于该会话当前 cwd 的目录。因此已有会话仍能访问新 primary，worktree 会话也仍能访问原 workspace 根；
+- 已知边界：正常 UI 切换 primary 会把旧 primary 留在 sources，旧 primary 上的 blank 会继续跟随；若 API 调用者手动把旧 primary 从 paths 删除，那个旧目录就不再在 allowed 集合中，其上的 blank 不会继续被迁移。若用户显式把某个 worktree 路径添加为 source，该 worktree 上的 blank 也可能跟随 primary（路径已成为 source 的结果）。
 - 附加目录不能等于 primary；重复添加会被拒绝；附加目录中的文件系统根 `/`（或盘符根）会被拒绝，避免一次误操作等于全局放开；
 - `primary` 改变时必须指向已存在目录；`replace` 时 primary 不能同时出现在附加 paths；UI 只能在当前已附加且可用的目录中选择 primary；
 - 目录选择器返回绝对路径；Host API 仍接受相对路径（按当前 primary 解析）和 `~/` 展开，供兼容 API/测试调用；新管理 UI 不再提供路径输入框；
