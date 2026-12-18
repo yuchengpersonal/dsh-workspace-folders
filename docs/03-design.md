@@ -296,7 +296,7 @@ owner-only、`auth: 'required'`。用于“添加工作区”的多选目录面�
 - 标题 **编辑工作区**，副标题显示 workspace 名称。内容为 **源文件夹** 列表：
   - 主文件夹行：文件夹图标、名称、**主文件夹** 徽标、完整路径；当前 primary 不能直接移除。primary 不可用时显示 **不可用** 徽标。
   - 每个附加文件夹行：文件夹图标、名称、完整路径、**设为主文件夹** 按钮、28×28 移除按钮。设为主文件夹在目录不可用时禁用，aria-label 包含文件夹名称；移除按钮的 aria-label 含名称和完整路径；目录消失/变符号链接时显示 **不可用** 徽标（正常可读 label token）与提示文字，但仍可移除。
-  - “源文件夹”标题旁的短提示是 **新会话从主文件夹开始。**：primary 只影响尚未开始 turn 的 blank 顶层会话（DSH New chat 会复用这种 blank）；已开始 turn 的会话与 worktree 的 cwd 不迁移。
+  - primary 的语义：只影响尚未开始 turn 的 blank 顶层会话（DSH New chat 会复用这种 blank）；已开始 turn 的会话与 worktree 的 cwd 不迁移。界面不额外展示提示文字（后续按要求移除了原来的“新会话从主文件夹开始。”提示）。
   - 点击附加行的 **设为主文件夹** 只修改本地草稿：把该目录移到 primary 位置，旧 primary 变成附加行（保持其可用状态）；点保存才提交。每次 primary 切换更新 live region 状态并聚焦“添加文件夹”按钮。
   - 列表底部 **添加文件夹** 行是直接动作，不再展开表单、**没有路径输入框、没有“选择文件夹…”二级按钮、也没有“添加到列表”**。点击后通过 Host 多选目录端点（native 后端；否则回退现有 `pickDirectory()`）打开选择器；一次可选中一个或多个目录。对每个目录 Client 依次发送 `POST { action: 'preview', workspaceId, path, primary: draftPrimary }` 校验并规范化，全部成功后一起加入 **本地草稿**（重复/无效则本次不添加并显示错误），回到“添加文件夹”按钮，等待用户继续操作或点保存。用户取消选择器则不改动任何东西。
   - 选择器打开/校验期间 `busy` 为真，弹窗控件统一禁用，按钮文案与 live region 显示“正在添加文件夹…”；校验失败（例如目录已存在、是 primary、是根）用 `role="alert"` 显示在列表下方，焦点回到“添加文件夹”，不会写入磁盘或授予权限。全部错误用同一套错误码/词典。
@@ -311,8 +311,9 @@ owner-only、`auth: 'required'`。用于“添加工作区”的多选目录面�
 - DSH `ui-workspace` 的三个目录流 hole（`sidebar.workspaces.directoryFlow`、`workspace.picker.directoryFlow`、`conversation.hero.workspace.directoryFlow`）平时由官方单选目录选择器占用。当页面广告 `__DSH_DIRECTORY_PICKER_BACKEND__.kind === 'native'` 时，插件以 `priority: -100` 在三个 hole 上注册 `WorkspaceDirectoryFlow`，覆盖 shipped 的单选流；注册受 `remoteAccess.whenAccess('directoryPicker/pick', …)` 门控，因此没有该权限的 Peer 看不到添加工作区入口。
 - 流程打开时调用新的 Host 端点 `POST /api/workspace-folders/pick-folders`。macOS 的 Host 通过 `osascript` 运行一个 `NSOpenPanel`，设置 `allowsMultipleSelection = true`（且 `canChooseDirectories = true`、`canChooseFiles = false`）。目录选择器仍由 Host 原生面板提供，插件不实现假的文件浏览器。
 - 返回 0 个路径 = 取消；1 个路径 = 直接调用原 owner 的 `onPicked(path)`，保持 DSH 既有行为；多个路径 = 用第一个作为草稿 primary，其余作为附加目录，在已有 **编辑工作区** Modal 的基础上打开 `mode: 'create'` 的 **添加工作区** 草稿。同一个多选端点也用于 **编辑工作区 → 添加文件夹**：选中多个时逐个 `preview`，然后批量追加到当前草稿。
-- 创建草稿允许用 **设为主文件夹** 改 primary、用 **添加文件夹** 再次多选目录、用 `×` 移除。点 **创建** 时：Client 调用 DSH `workspaces.create({ path: draftPrimary })` 建立/解析 workspace；随后调用 `POST /api/workspace-folders` 的 `replace`，把 `workspaceId`、最终 primary 与附加 paths 一次写入；最后复用原 owner 的 `onPicked(draftPrimary)` 让 DSH 正常打开该 workspace。`workspacePath` 不改写。
-- 若 `draftPrimary` 已是某个现有工作区路径（且不是本弹窗刚创建的 workspace），Client 返回 `workspace_exists`，提示用户换主文件夹或直接打开已有工作区，避免覆盖其文件夹设置。创建重试复用同一对话里已创建的 workspace，不会因中途 save 失败而创建第二个。
+- 创建草稿允许用 **设为主文件夹** 改 primary、用 **添加文件夹** 再次多选目录、用 `×` 移除。点 **创建** 时：Client 先直接调用 DSH Remote 的 `ctx.remote.workspace.create({ path: draftPrimary })`，使用返回值的权威 `created` 标志判断是否本次新建；只有 `created === true` 才继续调用 `POST /api/workspace-folders` 的 `replace`，把 `workspaceId`、最终 primary 与附加 paths 一次写入；最后复用原 owner 的 `onPicked(draftPrimary)` 让 DSH 正常打开该 workspace。`workspacePath` 不改写。
+- 若 create 返回 `created: false`，说明 `draftPrimary` 已属于现有 workspace；Client 返回 `workspace_exists` 并提示用户换主文件夹或直接打开已有工作区，**不写任何 folder record**。这不再依赖可能过期的客户端 Workspaces 列表，避免 stale snapshot 覆盖现有文件夹配置。
+- `create` 成功但 `replace` 返回明确的 Host 拒绝（例如 `folder_not_found`、`folder_is_root`、`folder_duplicate` 等，均发生在 storage 写入前）时，Client 会用 `workspaces.delete` 回滚本次新建的 workspace。清理成功则清空草稿里的临时 id；清理失败则保留同一 workspaceId 供重试复用，不会创建第二个。对于 `network`/`unknown`/`internal_error` 这类写入结果不确定的失败，**不**做删除（写入可能已成功），保留 id 并用相同幂等 `replace` 重试。若用户在失败后换了 primary，保存前会先清理旧的临时 workspace，清理失败则停止。
 - 非 macOS 的 native 后端：Host 端点返回 `picker_unsupported`，Client 回退 `ctx.uiWorkspace.pickDirectory()` 的原生单选流程，功能不丢失；browse 后端不注册该 override，继续使用 DSH 原来的浏览式目录流程。
 - 新端点为 owner-only、`auth: 'required'`；`picker_busy` 防止两个多选面板同时打开。它的 `title` 只用于原生面板 message，是普通 argv，不执行命令。
 - 该流程不多建新的 UI 容器：创建草稿复用同一个 `shell.overlay` 弹窗、同样主题 token、同样的 ARIA 与焦点行为；新增文案在 en/zh 字典里。

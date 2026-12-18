@@ -69,6 +69,7 @@ function applyClient(plugin, sandbox, services = {}) {
     },
   }
   const ctx = {
+    remote: services.remote,
     get(name) {
       return services[name]
     },
@@ -135,7 +136,8 @@ function applyClient(plugin, sandbox, services = {}) {
 
 test('client contributes a workspace menu action and its editor overlay (not a composer dock)', () => {
   const { plugin, sandbox } = loadClient()
-  assert.deepEqual([...plugin.inject], ['slots', 'locale', 'uiWorkspace', 'contextMenus'])
+  assert.deepEqual([...plugin.inject], ['slots', 'locale', 'uiWorkspace', 'contextMenus', 'remote', 'remote.workspace'])
+  assert.ok(plugin.inject.includes('remote.workspace'), 'nested Remote namespace requires its own Cordis inject')
   assert.equal(typeof plugin.apply, 'function')
   const runtime = applyClient(plugin, sandbox)
 
@@ -192,7 +194,9 @@ test('client contributes a workspace menu action and its editor overlay (not a c
   assert.equal(zh['dialog.hint'], '由此工作区的所有会话共享。')
   assert.equal(en['dialog.makePrimary'], 'Make primary')
   assert.equal(zh['dialog.makePrimary'], '设为主文件夹')
-  assert.ok(en['dialog.primaryHint'].includes('New sessions'))
+  assert.equal(en['dialog.primaryHint'], undefined)
+  assert.equal(zh['dialog.primaryHint'], undefined)
+  assert.ok(!source.includes('新会话从主文件夹开始'))
   assert.ok(zh['status.primary'].includes('{name}'))
 
   // Every locale effect, style effect, and menu contribution cleans up.
@@ -276,7 +280,18 @@ test('native directory flow adds multi-folder workspace selection without replac
     'conversation.hero.workspace.directoryFlow',
   ]
   const { plugin, sandbox } = loadClient({ backend: 'native' })
-  const runtime = applyClient(plugin, sandbox)
+  const accessCalls = []
+  const remoteAccess = {
+    whenAccess(action, callback) {
+      accessCalls.push(action)
+      const disposers = callback()
+      assert.equal(disposers.length, 3)
+      assert.ok(disposers.every(dispose => typeof dispose === 'function'))
+      return () => {}
+    },
+  }
+  const runtime = applyClient(plugin, sandbox, { remoteAccess })
+  assert.deepEqual(accessCalls, ['directoryPicker/pick'])
   for (const name of names) {
     assert.ok(runtime.slotInjections.includes(name), `native flow injects ${name}`)
     const entry = runtime.slots.find(slot => slot.meta.name === name)
@@ -286,6 +301,12 @@ test('native directory flow adds multi-folder workspace selection without replac
     assert.equal(typeof entry.component, 'function')
   }
   assert.equal(runtime.slots.length, 5)
+
+  const denied = loadClient({ backend: 'native' })
+  const deniedRuntime = applyClient(denied.plugin, denied.sandbox, {
+    remoteAccess: { whenAccess: () => () => {} },
+  })
+  assert.deepEqual([...deniedRuntime.slotInjections].sort(), ['contextMenu.icon', 'shell.overlay'].sort())
 
   const browse = loadClient({ backend: 'browse' })
   const browseRuntime = applyClient(browse.plugin, browse.sandbox)
@@ -365,15 +386,21 @@ test('native Add workspace multi-select opens a create draft and submits the cre
   const hooks = createHookRuntime()
   const { plugin, sandbox } = loadClient({ backend: 'native', react: hooks.react })
   const createdWith = []
-  let notification = null
-  const workspaces = {
-    list: { getSnapshot: () => ({ items: [] }) },
-    async create(input) {
-      createdWith.push(input.path)
-      return { workspaceId: 'ws-created', path: input.path }
+  const deletedWith = []
+  const remote = {
+    workspace: {
+      async create(input) {
+        createdWith.push(input.path)
+        return { ok: true, value: { workspace: { workspaceId: 'ws-created', path: input.path }, created: true } }
+      },
     },
   }
-  const runtime = applyClient(plugin, sandbox, { workspaces })
+  const workspaces = {
+    async delete(workspaceId) {
+      deletedWith.push(workspaceId)
+    },
+  }
+  const runtime = applyClient(plugin, sandbox, { remote, workspaces })
   const overlay = runtime.slots.find(slot => slot.meta.id === 'workspace-folders-editor')
   const flowSlot = runtime.slots.find(slot => slot.meta.name === 'sidebar.workspaces.directoryFlow')
   assert.ok(overlay)
@@ -422,13 +449,11 @@ test('native Add workspace multi-select opens a create draft and submits the cre
   assert.deepEqual(cancelled, [])
   assert.deepEqual(errors, [])
 
-  const overlayHooks = createHookRuntime()
   const overlayElement = overlay.component({ t: key => key })
-  const overlayOutput = overlayHooks.run(overlayElement.type, overlayElement.props)
+  const overlayOutput = hooks.run(overlayElement.type, overlayElement.props)
   assert.equal(overlayOutput.type.name, 'WorkspaceFoldersEditorDialog')
 
-  const dialogHooks = createHookRuntime()
-  const dialogTree = dialogHooks.run(overlayOutput.type, overlayOutput.props)
+  const dialogTree = hooks.run(overlayOutput.type, overlayOutput.props)
   const buttons = elementsOfType(dialogTree, 'button')
   const createButton = buttons.find(button => JSON.stringify(button.children).includes('dialog.create'))
   assert.ok(createButton)
@@ -438,6 +463,7 @@ test('native Add workspace multi-select opens a create draft and submits the cre
   await new Promise(resolve => setTimeout(resolve, 50))
 
   assert.deepEqual(createdWith, ['/private/tmp/one'])
+  assert.deepEqual(deletedWith, [])
   assert.deepEqual(fetches, [{
     url: '/api/workspace-folders',
     body: {
@@ -448,6 +474,160 @@ test('native Add workspace multi-select opens a create draft and submits the cre
     },
   }])
   assert.deepEqual(picked, ['/private/tmp/one'])
+  assert.deepEqual(runtime.notifications, [{ text: 'status.created', success: true }])
+  assert.equal(store.getSnapshot(), null)
+})
+
+test('create draft refuses an existing workspace from the authoritative created flag, despite an empty client list', async () => {
+  const hooks = createHookRuntime()
+  const { plugin, sandbox } = loadClient({ backend: 'native', react: hooks.react })
+  const remoteCalls = []
+  const deletedWith = []
+  const fetched = []
+  const remote = {
+    workspace: {
+      async create(input) {
+        remoteCalls.push(input.path)
+        return {
+          ok: true,
+          value: { workspace: { workspaceId: 'ws-existing', path: input.path }, created: false },
+        }
+      },
+    },
+  }
+  const runtime = applyClient(plugin, sandbox, {
+    remote,
+    workspaces: { async delete(workspaceId) { deletedWith.push(workspaceId) } },
+  })
+  const overlay = runtime.slots.find(slot => slot.meta.id === 'workspace-folders-editor')
+  sandbox.fetch = async (...args) => {
+    fetched.push(args)
+    return { ok: true, json: async () => ({ ok: true, state: {} }) }
+  }
+
+  const store = overlay.component({ t: key => key }).props.store
+  const picked = []
+  store.open({
+    mode: 'create',
+    path: '/private/tmp/existing',
+    primary: '/private/tmp/existing',
+    primaryAvailable: true,
+    folders: [{ path: '/private/tmp/extra', name: 'extra', available: true }],
+    onPicked: path => picked.push(path),
+    onCancel: () => {},
+  })
+  const overlayElement = overlay.component({ t: key => key })
+  const dialogElement = hooks.run(overlayElement.type, overlayElement.props)
+  let dialogTree = hooks.run(dialogElement.type, dialogElement.props)
+  const createButton = elementsOfType(dialogTree, 'button')
+    .find(button => JSON.stringify(button.children).includes('dialog.create'))
+  assert.ok(createButton)
+  createButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  dialogTree = hooks.run(dialogElement.type, dialogElement.props)
+
+  assert.deepEqual(remoteCalls, ['/private/tmp/existing'])
+  assert.deepEqual(fetched, [], 'a pre-existing workspace must never receive a folder replace')
+  assert.deepEqual(deletedWith, [])
+  assert.deepEqual(picked, [])
+  assert.ok(JSON.stringify(dialogTree).includes('error.workspace_exists'))
+  assert.ok(store.getSnapshot() !== null, 'the create draft stays open for correction')
+})
+
+test('create draft keeps an uncertain network failure and rolls back only a definite pre-write rejection before retry', async () => {
+  const hooks = createHookRuntime()
+  const { plugin, sandbox } = loadClient({ backend: 'native', react: hooks.react })
+  const remoteCalls = []
+  const deletedWith = []
+  const replaces = []
+  const remote = {
+    workspace: {
+      async create(input) {
+        remoteCalls.push(input.path)
+        return {
+          ok: true,
+          value: { workspace: { workspaceId: 'ws-created', path: input.path }, created: true },
+        }
+      },
+    },
+  }
+  const runtime = applyClient(plugin, sandbox, {
+    remote,
+    workspaces: { async delete(workspaceId) { deletedWith.push(workspaceId) } },
+  })
+  const overlay = runtime.slots.find(slot => slot.meta.id === 'workspace-folders-editor')
+  let replaceMode = 'network'
+  sandbox.fetch = async (url, options = {}) => {
+    const body = JSON.parse(options.body)
+    assert.equal(url, '/api/workspace-folders')
+    assert.equal(body.action, 'replace')
+    replaces.push(body)
+    if (replaceMode === 'network') throw new TypeError('network unavailable')
+    if (replaceMode === 'reject') {
+      return { ok: false, json: async () => ({ ok: false, error: { code: 'folder_not_found', message: 'gone' } }) }
+    }
+    return { ok: true, json: async () => ({ ok: true, state: {} }) }
+  }
+
+  const store = overlay.component({ t: key => key }).props.store
+  const picked = []
+  store.open({
+    mode: 'create',
+    path: '/private/tmp/new',
+    primary: '/private/tmp/new',
+    primaryAvailable: true,
+    folders: [{ path: '/private/tmp/extra', name: 'extra', available: true }],
+    onPicked: path => picked.push(path),
+    onCancel: () => {},
+  })
+  const overlayElement = overlay.component({ t: key => key })
+  const dialogElement = hooks.run(overlayElement.type, overlayElement.props)
+  let dialogTree = hooks.run(dialogElement.type, dialogElement.props)
+  let createButton = elementsOfType(dialogTree, 'button')
+    .find(button => JSON.stringify(button.children).includes('dialog.create'))
+  assert.ok(createButton)
+
+  createButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  dialogTree = hooks.run(dialogElement.type, dialogElement.props)
+
+  // A transport failure is uncertain: the Host may have committed the folder
+  // replace. Do not delete the new workspace; retry against the same id.
+  assert.deepEqual(remoteCalls, ['/private/tmp/new'])
+  assert.deepEqual(deletedWith, [])
+  assert.equal(replaces.length, 1)
+  assert.deepEqual(picked, [])
+  assert.ok(store.getSnapshot() !== null)
+
+  replaceMode = 'reject'
+  createButton = elementsOfType(dialogTree, 'button')
+    .find(button => JSON.stringify(button.children).includes('dialog.create'))
+  assert.ok(createButton)
+  createButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  dialogTree = hooks.run(dialogElement.type, dialogElement.props)
+
+  // A definite Host validation rejection proves the folder write did not
+  // occur, so this newly created workspace is rolled back.
+  assert.deepEqual(remoteCalls, ['/private/tmp/new'])
+  assert.deepEqual(deletedWith, ['ws-created'])
+  assert.equal(replaces.length, 2)
+  assert.deepEqual(picked, [])
+  assert.ok(JSON.stringify(dialogTree).includes('error.folder_not_found'))
+  assert.ok(store.getSnapshot() !== null)
+
+  replaceMode = 'success'
+  createButton = elementsOfType(dialogTree, 'button')
+    .find(button => JSON.stringify(button.children).includes('dialog.create'))
+  assert.ok(createButton)
+  createButton.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  hooks.run(dialogElement.type, dialogElement.props)
+
+  assert.deepEqual(remoteCalls, ['/private/tmp/new', '/private/tmp/new'])
+  assert.deepEqual(deletedWith, ['ws-created'])
+  assert.equal(replaces.length, 3)
+  assert.deepEqual(picked, ['/private/tmp/new'])
   assert.deepEqual(runtime.notifications, [{ text: 'status.created', success: true }])
   assert.equal(store.getSnapshot(), null)
 })

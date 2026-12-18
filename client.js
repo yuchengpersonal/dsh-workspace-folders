@@ -29,6 +29,22 @@ window.__ModuleLoader__.load({
       'picker_busy',
     ])
 
+    // These Host errors are raised before replace writes the folder record.
+    // Network/unknown/internal errors are uncertain (the write may have
+    // committed) so we keep the created workspace id and let a retry reuse it.
+    const SAFE_ROLLBACK_CODES = new Set([
+      'bad_request',
+      'folder_duplicate',
+      'folder_is_primary',
+      'folder_is_root',
+      'folder_not_found',
+      'not_a_directory',
+      'folder_not_listed',
+      'session_not_found',
+      'workspace_not_found',
+      'forbidden',
+    ])
+
     const en = {
       'menu.edit': 'Manage folders',
       'dialog.title': 'Edit workspace',
@@ -40,7 +56,6 @@ window.__ModuleLoader__.load({
       'dialog.close': 'Close dialog',
       'dialog.section': 'Source folders',
       'primary': 'Primary',
-      'dialog.primaryHint': 'New sessions start in the primary folder.',
       'dialog.makePrimary': 'Make primary',
       'dialog.makePrimaryLabel': 'Make {name} ({path}) the primary folder',
       'dialog.loading': 'Loading folders…',
@@ -95,7 +110,6 @@ window.__ModuleLoader__.load({
       'dialog.close': '关闭对话框',
       'dialog.section': '源文件夹',
       'primary': '主文件夹',
-      'dialog.primaryHint': '新会话从主文件夹开始。',
       'dialog.makePrimary': '设为主文件夹',
       'dialog.makePrimaryLabel': '将 {name}（{path}）设为主文件夹',
       'dialog.loading': '正在加载文件夹…',
@@ -156,7 +170,6 @@ window.__ModuleLoader__.load({
       '.wsf-editor-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 24px 4px; }',
       '.wsf-editor-section-head { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin: 0 0 8px; }',
       '.wsf-editor-section-title { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 13px; font-weight: 500; line-height: 20px; }',
-      '.wsf-editor-section-hint { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }',
       '.wsf-editor-list { overflow: hidden; margin: 0; border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md, 12px); background: var(--dsw-alias-bg-layer-1); list-style: none; padding: 0; }',
       '.wsf-editor-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 52px; padding: 7px 10px 7px 12px; }',
       '.wsf-editor-row + .wsf-editor-row { border-top: 1px solid var(--dsw-alias-border-l1); }',
@@ -315,7 +328,7 @@ window.__ModuleLoader__.load({
     }
 
     function WorkspaceFoldersEditorOverlay(props) {
-      const { store, t, pickDirectory, pickFolders, notify, createWorkspace } = props
+      const { store, t, pickDirectory, pickFolders, notify, createWorkspace, deleteWorkspace } = props
       const request = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
       if (request === null) return null
       return h(WorkspaceFoldersEditorDialog, {
@@ -325,6 +338,7 @@ window.__ModuleLoader__.load({
         pickDirectory,
         pickFolders,
         createWorkspace,
+        deleteWorkspace,
         onClose: () => {
           store.close(request.key)
           if (request.mode === 'create') request.onCancel?.()
@@ -337,7 +351,7 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function WorkspaceFoldersEditorDialog({ request, t, pickDirectory, pickFolders, createWorkspace, onClose, onSaved }) {
+    function WorkspaceFoldersEditorDialog({ request, t, pickDirectory, pickFolders, createWorkspace, deleteWorkspace, onClose, onSaved }) {
       const creating = request.mode === 'create'
       const initialFolders = creating
         ? request.folders.map(folder => ({
@@ -614,24 +628,46 @@ window.__ModuleLoader__.load({
         setStatus({ sequence: statusSequence.current, text: '' })
         try {
           if (creating) {
-            const previous = createdWorkspaceRef.current
-            const workspaceId = previous !== null && previous.path === draftPrimary
-              ? previous.workspaceId
-              : await createWorkspace(draftPrimary, previous?.workspaceId)
-            if (previous === null || previous.path !== draftPrimary) {
+            let previous = createdWorkspaceRef.current
+            if (previous !== null && previous.path !== draftPrimary) {
+              // A failed save may have left a workspace created by this dialog.
+              // Do not start another one until the old draft workspace is gone.
+              await deleteWorkspace(previous.workspaceId)
+              createdWorkspaceRef.current = null
+              previous = null
+            }
+            let workspaceId = previous?.workspaceId
+            if (workspaceId === undefined) {
+              workspaceId = await createWorkspace(draftPrimary)
               createdWorkspaceRef.current = { workspaceId, path: draftPrimary }
             }
-            await fetchJson('/api/workspace-folders', {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: { accept: 'application/json', 'content-type': 'application/json' },
-              body: JSON.stringify({
-                action: 'replace',
-                workspaceId,
-                primary: draftPrimary,
-                paths: draftFolders.map(folder => folder.path),
-              }),
-            })
+            try {
+              await fetchJson('/api/workspace-folders', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { accept: 'application/json', 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  action: 'replace',
+                  workspaceId,
+                  primary: draftPrimary,
+                  paths: draftFolders.map(folder => folder.path),
+                }),
+              })
+            } catch (error) {
+              // Only a definite Host rejection proves the folder write did
+              // not happen. On an uncertain transport/server failure the
+              // write may have committed, so keep the id for an idempotent
+              // retry instead of deleting a workspace that may be configured.
+              if (SAFE_ROLLBACK_CODES.has(error?.code)) {
+                try {
+                  await deleteWorkspace(workspaceId)
+                  createdWorkspaceRef.current = null
+                } catch {
+                  // Best-effort rollback; the saved workspaceId allows a retry.
+                }
+              }
+              throw error
+            }
             if (!mountedRef.current) return
             onSaved(t('status.created'), draftPrimary)
             return
@@ -700,8 +736,7 @@ window.__ModuleLoader__.load({
                 }, t('dialog.retry')))
               : state !== null && h(React.Fragment, null,
                 h('div', { className: 'wsf-editor-section-head' },
-                  h('h3', { className: 'wsf-editor-section-title' }, t('dialog.section')),
-                  h('p', { className: 'wsf-editor-section-hint' }, t('dialog.primaryHint'))),
+                  h('h3', { className: 'wsf-editor-section-title' }, t('dialog.section'))),
                 h('ul', { className: 'wsf-editor-list' },
                   h('li', { className: `wsf-editor-row ${draftPrimaryAvailable === false ? 'wsf-editor-row-warn' : ''}` },
                     h('span', { className: 'wsf-editor-icon', 'aria-hidden': true }, h(FolderGlyph)),
@@ -855,7 +890,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'uiWorkspace', 'contextMenus'],
+      inject: ['slots', 'locale', 'uiWorkspace', 'contextMenus', 'remote', 'remote.workspace'],
       apply(ctx) {
         const t = ctx.locale.bind(NS)
         const store = createEditorStore()
@@ -881,16 +916,28 @@ window.__ModuleLoader__.load({
           })
           return body.folders
         }
-        async function createWorkspaceForFlow(pathValue, allowedExistingId) {
-          const workspaces = getWorkspaces()
-          if (workspaces === undefined) throw makeError('unknown')
-          const snapshot = workspaces.list?.getSnapshot?.()
-          const existing = snapshot?.items?.find(item => item.path === pathValue)
-          if (existing !== undefined && existing.workspaceId !== allowedExistingId) {
-            throw makeError('workspace_exists')
+        async function createWorkspaceForFlow(pathValue) {
+          // The Workspaces service drops the controller's authoritative
+          // `created` flag. Use the generated Remote result directly so a
+          // stale client list can never make us overwrite an existing
+          // workspace's folder configuration.
+          const remoteWorkspace = ctx.remote?.workspace
+          const create = remoteWorkspace?.create
+          if (typeof create !== 'function') throw makeError('unknown')
+          const result = await create.call(remoteWorkspace, { path: pathValue })
+          if (result?.ok !== true) {
+            const code = result?.error?.code
+            throw makeError(typeof code === 'string' ? code : 'unknown')
           }
-          const workspace = await workspaces.create({ path: pathValue })
-          return workspace.workspaceId
+          if (result.value?.created !== true) throw makeError('workspace_exists')
+          const workspaceId = result.value?.workspace?.workspaceId
+          if (typeof workspaceId !== 'string' || workspaceId.length === 0) throw makeError('unknown')
+          return workspaceId
+        }
+        async function deleteWorkspaceForFlow(workspaceId) {
+          const workspaces = getWorkspaces()
+          if (workspaces === undefined || typeof workspaces.delete !== 'function') throw makeError('unknown')
+          await workspaces.delete(workspaceId)
         }
         function openCreateDraft({ primary, folders, onPicked, onCancel }) {
           store.open({
@@ -915,6 +962,7 @@ window.__ModuleLoader__.load({
           pickDirectory: () => ctx.uiWorkspace.pickDirectory(),
           pickFolders: pickFoldersFromHost,
           createWorkspace: createWorkspaceForFlow,
+          deleteWorkspace: deleteWorkspaceForFlow,
           notify: (text, success) => { ctx.contextMenus.notify(text, success) },
         })))
 

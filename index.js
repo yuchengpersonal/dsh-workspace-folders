@@ -67,20 +67,20 @@ function run(argv) {
 }
 `
 
-function runExecutable(command, args) {
+function runExecutable(command, args, signal) {
   return new Promise((resolve, reject) => {
-    execFile(command, args, { encoding: 'utf8', maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout) => {
+    execFile(command, args, { encoding: 'utf8', maxBuffer: 1024 * 1024, windowsHide: true, signal }, (error, stdout) => {
       if (error) reject(error)
       else resolve(stdout)
     })
   })
 }
 
-async function pickFoldersNative(title) {
+async function pickFoldersNative(title, signal) {
   if (process.platform !== 'darwin') {
     throw new FolderError('picker_unsupported', 'This host has no multi-folder native picker.', 501)
   }
-  const stdout = await runExecutable('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_MULTI_PANEL, title])
+  const stdout = await runExecutable('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_MULTI_PANEL, title], signal)
   if (stdout.trim().length === 0) return []
   let paths
   try {
@@ -192,6 +192,11 @@ export async function apply(ctx) {
   const sessionLocks = new Map()
   const disposedAgents = new WeakSet()
   let pickerRunning = false
+  let activePickerController = null
+  ctx.effect(() => () => {
+    activePickerController?.abort()
+    activePickerController = null
+  }, 'workspace-folders: abort active folder chooser')
 
   const pathsOf = key => {
     const record = folders.get(key)
@@ -670,16 +675,29 @@ export async function apply(ctx) {
         throw new FolderError('picker_busy', 'A folder chooser is already open.', 409)
       }
       pickerRunning = true
+      const controller = new AbortController()
+      activePickerController = controller
+      const abortIfResponseClosed = () => {
+        // A page reload, HMR plugin unload, or aborted fetch closes the
+        // response while the panel is still open. Do not leave osascript
+        // behind in that case; ours is owned by this request.
+        if (!res.writableEnded) controller.abort()
+      }
+      res.on('close', abortIfResponseClosed)
       let picked
       try {
-        picked = await pickFoldersNative(title)
+        picked = await pickFoldersNative(title, controller.signal)
       } catch (error) {
+        if (controller.signal.aborted) return
         if (error instanceof FolderError) throw error
         logWarn(ctx, 'multi-folder picker failed', error)
         throw new FolderError('picker_failed', 'The folder chooser could not be opened.', 500)
       } finally {
+        res.off('close', abortIfResponseClosed)
+        if (activePickerController === controller) activePickerController = null
         pickerRunning = false
       }
+      if (res.writableEnded || res.destroyed) return
       const folders = []
       const seen = new Set()
       for (const raw of picked) {
